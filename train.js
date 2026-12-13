@@ -2,6 +2,7 @@ import { createHash, randomUUID } from 'node:crypto'
 import {
   appendFileSync,
   copyFileSync,
+  cpSync,
   existsSync,
   mkdirSync,
   readFileSync,
@@ -10,7 +11,7 @@ import {
   statSync,
   writeFileSync,
 } from 'node:fs'
-import { basename, dirname, join, resolve } from 'node:path'
+import { basename, dirname, extname, join, resolve } from 'node:path'
 import { spawn } from 'node:child_process'
 
 const nowIso = () => new Date().toISOString()
@@ -71,17 +72,62 @@ const readTail = (file, maxLines = 240) => {
   }
 }
 
-export function createTraining({ root, settingsRef, log, runProcess, audioUrl, defaultScript, previewVoxCPM, onCheckpoint, protection }) {
+export function createTraining({ root, settingsRef, log, runProcess, audioUrl, defaultScript, previewVoxCPM, onCheckpoint, onExit, protection, resolveSaveRoot }) {
   const trainRoot = join(root, 'train')
   const draftsRoot = join(trainRoot, 'drafts')
   const sessionsRoot = join(trainRoot, 'sessions')
-  for (const dir of [trainRoot, draftsRoot, sessionsRoot]) ensureDir(dir)
+  const modesRoot = join(trainRoot, 'modes')
+  const sessionsIndexFile = join(sessionsRoot, 'index.json')
+  const savesMarkerFile = join(sessionsRoot, 'saves-migrated.json')
+  for (const dir of [trainRoot, draftsRoot, sessionsRoot, modesRoot]) ensureDir(dir)
+
+  const voiceRoot = (presetId = '') => {
+    try {
+      return String(resolveSaveRoot?.(String(presetId || '')) || '').trim()
+    } catch {
+      return ''
+    }
+  }
+  const voiceSessionsRoot = (presetId = '') => {
+    const saveRoot = voiceRoot(presetId)
+    return saveRoot ? join(saveRoot, 'train', 'sessions') : sessionsRoot
+  }
+  const sessionsIndex = () => {
+    const value = readJson(sessionsIndexFile, {})
+    return value && typeof value === 'object' && !Array.isArray(value) ? value : {}
+  }
+  const rememberSession = (meta) => {
+    if (!meta?.id || !meta?.sessionDir) return
+    const map = sessionsIndex()
+    if (map[meta.id] === meta.sessionDir) return
+    map[meta.id] = meta.sessionDir
+    writeJson(sessionsIndexFile, map)
+  }
+  const rewritePrefix = (value, from, to) => {
+    const text = String(value || '')
+    if (!text || !from || !to) return text
+    return text === from || text.startsWith(`${from}\\`) || text.startsWith(`${from}/`)
+      ? `${to}${text.slice(from.length)}`
+      : text
+  }
 
   let currentDraftId = ''
   let currentSessionId = ''
   let active = null
   let ffmpegCache = ''
   let cleanupTimer = null
+
+  const validMode = (mode) => (mode === 'weights' ? 'weights' : 'multi')
+  const modeFile = (presetId) => join(modesRoot, `${String(presetId || '').replace(/[^a-z0-9_-]/gi, '_')}.json`)
+  const activeMode = (presetId = '') => {
+    if (!presetId) return 'multi'
+    const raw = readJson(modeFile(presetId), {})
+    return validMode(raw.mode)
+  }
+  const setActiveMode = (presetId = '', mode = 'multi') => {
+    if (!presetId) return
+    writeJson(modeFile(presetId), { presetId, mode: validMode(mode), updatedAt: nowIso() })
+  }
 
   const settings = () => settingsRef() || {}
   const trainCfg = () => settings().train || {}
@@ -140,11 +186,13 @@ export function createTraining({ root, settingsRef, log, runProcess, audioUrl, d
     writeJson(draftJson(draft.id), draft)
     return draft
   }
-  const newDraft = () => {
+  const newDraft = (presetId = '', mode = 'multi') => {
     const id = `d-${Date.now()}-${randomUUID().slice(0, 6)}`
     const draft = {
       id,
-      name: '新的多音频训练',
+      presetId: String(presetId || ''),
+      mode: validMode(mode),
+      name: validMode(mode) === 'weights' ? '权重训练参考音' : '新的多音频训练',
       createdAt: nowIso(),
       updatedAt: nowIso(),
       model: 'voxcpm',
@@ -156,12 +204,14 @@ export function createTraining({ root, settingsRef, log, runProcess, audioUrl, d
     currentDraftId = id
     return draft
   }
-  const latestDraft = () => {
+  const latestDraft = (presetId = '', mode = '') => {
     let best = null
     try {
       for (const name of readdirSync(draftsRoot)) {
         const d = loadDraft(name)
         if (!d) continue
+        if (presetId && d.presetId !== presetId) continue
+        if (mode && validMode(d.mode) !== mode) continue
         if (!best || String(d.updatedAt || '') > String(best.updatedAt || '')) best = d
       }
     } catch {
@@ -169,12 +219,24 @@ export function createTraining({ root, settingsRef, log, runProcess, audioUrl, d
     }
     return best
   }
-  const ensureDraft = () => {
+  const ensureDraft = (presetId = '', mode = '') => {
+    const wanted = String(presetId || '')
+    const selectedMode = mode ? validMode(mode) : wanted ? activeMode(wanted) : 'multi'
     if (currentDraftId) {
       const d = loadDraft(currentDraftId)
-      if (d) return d
+      if (d && (!wanted || d.presetId === wanted) && (!wanted || validMode(d.mode) === selectedMode)) return d
     }
-    const d = latestDraft() || newDraft()
+    if (wanted) {
+      const found = latestDraft(wanted, selectedMode)
+      if (found) {
+        currentDraftId = found.id
+        return found
+      }
+      const created = newDraft(wanted, selectedMode)
+      currentDraftId = created.id
+      return created
+    }
+    const d = latestDraft('', selectedMode) || newDraft('', selectedMode)
     currentDraftId = d.id
     return d
   }
@@ -193,6 +255,8 @@ export function createTraining({ root, settingsRef, log, runProcess, audioUrl, d
   })
   const draftView = (draft) => ({
     id: draft.id,
+    presetId: draft.presetId || '',
+    mode: draft.mode === 'weights' ? 'weights' : 'multi',
     name: draft.name || '',
     createdAt: draft.createdAt,
     updatedAt: draft.updatedAt,
@@ -305,8 +369,9 @@ export function createTraining({ root, settingsRef, log, runProcess, audioUrl, d
 
   const importWeights = async (payload = {}) => {
     if (active) throw new Error('当前有训练在运行；请先暂停或停止再导入权重')
+    const keepDraft = payload.keepDraft === true
     const resolved = resolveWeightsSource(payload.path)
-    const draft = loadDraft(payload.draftId) || ensureDraft()
+    const draft = loadDraft(payload.draftId) || ensureDraft(payload.presetId)
     const initsRoot = ensureDir(join(trainRoot, 'inits'))
     const initId = `init-${Date.now()}-${randomUUID().slice(0, 6)}`
     const initDir = ensureDir(join(initsRoot, initId))
@@ -324,7 +389,7 @@ export function createTraining({ root, settingsRef, log, runProcess, audioUrl, d
       size: resolved.size,
       importedAt: nowIso(),
     }
-    clearDraftData(draft)
+    if (!keepDraft) clearDraftData(draft)
     draft.initWeights = init
     saveDraft(draft)
     if (old?.id && old.id !== initId) {
@@ -345,7 +410,7 @@ export function createTraining({ root, settingsRef, log, runProcess, audioUrl, d
 
   const clearImportedWeights = async (payload = {}) => {
     if (active) throw new Error('当前有训练在运行；请先暂停或停止再清除权重')
-    const draft = loadDraft(payload.draftId) || ensureDraft()
+    const draft = loadDraft(payload.draftId) || ensureDraft(payload.presetId)
     const old = draft.initWeights
     draft.initWeights = null
     saveDraft(draft)
@@ -432,9 +497,9 @@ export function createTraining({ root, settingsRef, log, runProcess, audioUrl, d
       /* ignore */
     }
   }
-  const handleUpload = async (req, res, url) => {
+  const handleUpload = async (req, res, url, opts = {}) => {
     try {
-      const draft = loadDraft(url.searchParams.get('draftId')) || ensureDraft()
+      const draft = loadDraft(url.searchParams.get('draftId')) || ensureDraft(url.searchParams.get('presetId'))
       if (draft.items.length >= 100) throw new Error('最多 100 个音频文件')
       const rawName = decodeURIComponent(String(req.headers['x-file-name'] || url.searchParams.get('name') || 'audio.wav'))
       const name = safeName(rawName)
@@ -469,30 +534,72 @@ export function createTraining({ root, settingsRef, log, runProcess, audioUrl, d
       draft.sampleRate = sampleRate
       saveDraft(draft)
       currentDraftId = draft.id
-      sendJson(res, 200, { ok: true, item: itemView(item), draft: draftView(draft) })
+      const mirrorDir = String(opts.audioDir || '').trim()
+      let mirrorError = ''
+      if (mirrorDir) {
+        try {
+          ensureDir(mirrorDir)
+          for (const source of [original, wav]) {
+            const destination = join(mirrorDir, basename(source))
+            if (resolve(source) !== resolve(destination)) copyFileSync(source, destination)
+          }
+        } catch (e) {
+          mirrorError = String(e?.message || e)
+        }
+      }
+      sendJson(res, 200, {
+        ok: true,
+        item: itemView(item),
+        draft: draftView(draft),
+        mirror: mirrorDir ? { dir: mirrorDir, error: mirrorError } : null,
+      })
     } catch (e) {
       sendJson(res, 400, { ok: false, error: String(e?.message || e) })
     }
   }
 
   // ── 训练会话 ──
-  const sessionDir = (id) => join(sessionsRoot, id)
+  const sessionDir = (id) => String(sessionsIndex()[id] || join(sessionsRoot, id))
   const metaPath = (id) => join(sessionDir(id), 'meta.json')
   const loadMeta = (id) => {
     if (!id || !/^[a-z0-9-]{3,80}$/i.test(String(id))) return null
-    return readJson(metaPath(id), null)
+    const dir = sessionDir(id)
+    const meta = readJson(join(dir, 'meta.json'), null)
+    if (meta) {
+      meta.sessionDir = meta.sessionDir || dir
+      meta.saveDir = meta.saveDir || join(meta.sessionDir, 'save')
+    }
+    return meta
   }
   const saveMeta = (meta) => {
+    if (!meta?.id) return meta
+    const dir = String(meta.sessionDir || sessionDir(meta.id))
+    meta.sessionDir = dir
+    ensureDir(dir)
     meta.updatedAt = nowIso()
-    writeJson(metaPath(meta.id), meta)
+    writeJson(join(dir, 'meta.json'), meta)
+    rememberSession(meta)
     return meta
   }
   const listMetas = () => {
     const list = []
+    const seen = new Set()
+    const add = (id) => {
+      if (!id || seen.has(id)) return
+      seen.add(id)
+      const meta = loadMeta(id)
+      if (meta) list.push(meta)
+    }
+    try {
+      for (const id of Object.keys(sessionsIndex())) add(id)
+    } catch {
+      /* ignore */
+    }
     try {
       for (const name of readdirSync(sessionsRoot)) {
-        const meta = loadMeta(name)
-        if (meta) list.push(meta)
+        if (name.startsWith('.') || name === 'index.json' || name === 'saves-migrated.json') continue
+        if (!isDir(join(sessionsRoot, name))) continue
+        add(name)
       }
     } catch {
       /* ignore */
@@ -509,17 +616,76 @@ export function createTraining({ root, settingsRef, log, runProcess, audioUrl, d
     saveMeta(meta)
     return meta
   }
-  const currentMeta = () => {
+  const migrateSessionsToSaves = () => {
+    const done = readJson(savesMarkerFile, {}) || {}
+    const migrated = []
+    for (const meta of listMetas()) {
+      if (!meta?.presetId && !meta?.targetPresetId) continue
+      if (done[meta.id]) continue
+      const presetId = String(meta.presetId || meta.targetPresetId || '')
+      let saveRoot = voiceRoot(presetId)
+      if (!saveRoot) saveRoot = voiceRoot('')
+      if (!saveRoot) continue
+      const src = String(meta.sessionDir || '')
+      const dst = join(saveRoot, 'train', 'sessions', meta.id)
+      if (!src || !isDir(src) || resolve(src) === resolve(dst)) continue
+      try {
+        if (isDir(dst)) rmSync(dst, { recursive: true, force: true })
+        ensureDir(dirname(dst))
+        cpSync(src, dst, { recursive: true, force: true })
+        const copied = readJson(join(dst, 'meta.json'), null)
+        if (copied) {
+          copied.sessionDir = dst
+          copied.saveRoot = saveRoot
+          copied.saveId = basename(saveRoot)
+          copied.saveDir = rewritePrefix(copied.saveDir, src, dst) || join(dst, 'save')
+          copied.datasetPath = rewritePrefix(copied.datasetPath, src, dst)
+          copied.configPath = rewritePrefix(copied.configPath, src, dst)
+          copied.runLog = rewritePrefix(copied.runLog, src, dst)
+          copied.crashLog = rewritePrefix(copied.crashLog, src, dst)
+          copied.checkpoints = (copied.checkpoints || []).map((checkpoint) => ({
+            ...checkpoint,
+            dir: rewritePrefix(checkpoint.dir, src, dst),
+            weights: rewritePrefix(checkpoint.weights, src, dst),
+            config: rewritePrefix(checkpoint.config, src, dst),
+          }))
+          copied.previews = (copied.previews || []).map((preview) => ({
+            ...preview,
+            file: rewritePrefix(preview.file, src, dst),
+          }))
+          writeJson(join(dst, 'meta.json'), copied)
+          rememberSession(copied)
+        }
+        done[meta.id] = dst
+        migrated.push({ id: meta.id, saveId: basename(saveRoot), dir: dst })
+        log(`训练会话已迁入声线存档：${meta.id} → ${dst}`)
+      } catch (e) {
+        log(`迁移训练会话 ${meta.id} 失败：${String(e?.message || e)}`)
+      }
+    }
+    writeJson(savesMarkerFile, done)
+    return migrated
+  }
+  const currentMeta = (presetId = '', mode = '') => {
+    const wanted = String(presetId || '')
+    const selectedMode = mode ? validMode(mode) : wanted ? activeMode(wanted) : 'multi'
     if (currentSessionId) {
       const meta = loadMeta(currentSessionId)
-      if (meta) return normalizeStaleSession(meta)
+      if (meta && (!wanted || meta.presetId === wanted) && (!wanted || validMode(meta.mode) === selectedMode)) {
+        return normalizeStaleSession(meta)
+      }
     }
-    const latest = listMetas()[0]
+    const sessions = listMetas().filter(
+      (m) => (!wanted || m.presetId === wanted) && (!wanted || validMode(m.mode) === selectedMode),
+    )
+    const latest = sessions[0]
     currentSessionId = latest?.id || ''
     return normalizeStaleSession(latest || null)
   }
   const sessionSummary = (meta) => ({
     id: meta.id,
+    presetId: meta.presetId || '',
+    mode: validMode(meta.mode),
     name: meta.name,
     model: meta.model,
     status: meta.status,
@@ -532,6 +698,7 @@ export function createTraining({ root, settingsRef, log, runProcess, audioUrl, d
     itemCount: meta.items?.length || 0,
     checkpoints: meta.checkpoints?.length || 0,
     logAvailable: isFile(meta.runLog) || isFile(join(meta.saveDir || '', 'train.log')),
+    crashLog: meta.crashLog || '',
     logsDeletedAt: meta.logsDeletedAt || null,
   })
   const sessionView = (meta) => {
@@ -553,10 +720,14 @@ export function createTraining({ root, settingsRef, log, runProcess, audioUrl, d
       })),
     }
   }
-  const state = () => {
-    const draft = ensureDraft()
-    const meta = currentMeta()
-    const sessions = listMetas().map(normalizeStaleSession)
+  const state = (presetId = '') => {
+    const wanted = String(presetId || '')
+    const selectedMode = wanted ? activeMode(wanted) : 'multi'
+    const draft = ensureDraft(wanted, selectedMode)
+    const meta = currentMeta(wanted, selectedMode)
+    const sessions = listMetas()
+      .filter((m) => (!wanted || m.presetId === wanted) && (!wanted || validMode(m.mode) === selectedMode))
+      .map(normalizeStaleSession)
     return {
       models: modelProfiles(),
       backend: {
@@ -566,11 +737,14 @@ export function createTraining({ root, settingsRef, log, runProcess, audioUrl, d
         available: modelProfiles()[0].available,
         reason: modelProfiles()[0].reason,
       },
+      presetId: wanted,
+      mode: selectedMode,
       draft: draftView(draft),
       currentSessionId: meta?.id || '',
       session: sessionView(meta),
       sessions: sessions.map(sessionSummary),
       active: Boolean(active),
+      activePresetId: active?.meta?.presetId || '',
       targetPresetId: String(trainCfg().targetPresetId || ''),
       defaults: {
         model: 'voxcpm',
@@ -583,6 +757,36 @@ export function createTraining({ root, settingsRef, log, runProcess, audioUrl, d
       },
     }
   }
+
+  const presetInfo = (presetId = '') => {
+    const wanted = String(presetId || '')
+    const selectedMode = wanted ? activeMode(wanted) : 'multi'
+    const draft = wanted ? latestDraft(wanted, selectedMode) : null
+    const sessions = listMetas().filter(
+      (m) => (!wanted || m.presetId === wanted) && (!wanted || validMode(m.mode) === selectedMode),
+    )
+    return {
+      presetId: wanted,
+      mode: selectedMode,
+      draft: draft ? draftView(draft) : null,
+      sessionCount: sessions.length,
+      lastSession: sessions[0] ? sessionSummary(sessions[0]) : null,
+    }
+  }
+  const setMode = (payload = {}) => {
+    const presetId = String(payload.presetId || '')
+    if (!presetId) throw new Error('缺少预设 id')
+    const mode = validMode(payload.mode)
+    const draft = ensureDraft(presetId, mode)
+    if (mode === 'weights' && draft.items.length > 1) {
+      throw new Error('权重训练参考音只能保留 1 条；请先删除多余音频再切换')
+    }
+    setActiveMode(presetId, mode)
+    draft.mode = mode
+    saveDraft(draft)
+    return { ok: true, draft: draftView(draft), mode }
+  }
+  const ensurePreset = (presetId = '') => draftView(ensureDraft(String(presetId || '')))
 
   const appendLine = (meta, line) => {
     const text = String(line || '').replace(/\r/g, '').trimEnd()
@@ -597,6 +801,33 @@ export function createTraining({ root, settingsRef, log, runProcess, audioUrl, d
       /* ignore */
     }
   }
+  const writeCrashLog = (meta, code, signal) => {
+    try {
+      const dir = ensureDir(join(meta.sessionDir, 'crash'))
+      const stamp = new Date().toISOString().replace(/[-:TZ.]/g, '').slice(0, 14)
+      const file = join(dir, `crash-${stamp}.log`)
+      const tail = readTail(meta.runLog, 80).join('\n')
+      const body = [
+        `time: ${nowIso()}`,
+        `session: ${meta.id}`,
+        `preset: ${meta.presetId || ''}`,
+        `status: ${meta.status}`,
+        `exitCode: ${code ?? '?'}`,
+        `signal: ${signal || ''}`,
+        `baseModel: ${meta.baseModel || ''}`,
+        `steps: ${meta.steps || ''}`,
+        '',
+        '--- train.log tail ---',
+        tail || '(empty)',
+        '',
+      ].join('\n')
+      writeFileSync(file, body, 'utf8')
+      meta.crashLog = file
+    } catch {
+      /* 崩溃日志写不进去时不要影响训练状态 */
+    }
+  }
+
   const parseTrainLine = (line) => {
     const m = String(line).match(/^\[train\]\s+step\s+(\d+):\s*(.*)$/)
     if (!m) return null
@@ -868,12 +1099,16 @@ export function createTraining({ root, settingsRef, log, runProcess, audioUrl, d
       meta.exitCode = code
       meta.exitSignal = signal || ''
       if (meta.status === 'failed') {
+        writeCrashLog(meta, code, signal)
         const tail = readTail(meta.runLog, 8).join(' | ')
         meta.error = tail.slice(-1000)
       }
       saveMeta(meta)
       appendLine(meta, `[train] ${meta.status === 'completed' ? '训练完成' : meta.status === 'paused' ? '训练暂停' : meta.status === 'interrupted' ? '训练中断' : '训练失败'}（code=${code ?? '?'}${signal ? `, signal=${signal}` : ''}）`)
       log(`多音频训练 ${meta.id} → ${meta.status}`)
+      if (typeof onExit === 'function') {
+        Promise.resolve(onExit({ meta })).catch(() => {})
+      }
     })
     active.watcher = setInterval(() => {
       try {
@@ -940,8 +1175,13 @@ export function createTraining({ root, settingsRef, log, runProcess, audioUrl, d
 
   const startSession = async (payload = {}) => {
     if (active) throw new Error('已有训练在运行；请先暂停或停止')
+    const presetId = String(payload.presetId || '')
     const pathMode = payload.pathMode === 'normalized' ? 'normalized' : 'original'
-    const draft = loadDraft(payload.draftId) || ensureDraft()
+    const draft = loadDraft(payload.draftId) || ensureDraft(presetId)
+    if (presetId && draft.presetId !== presetId) {
+      draft.presetId = presetId
+      saveDraft(draft)
+    }
     if (Array.isArray(payload.items)) {
       for (const update of payload.items) {
         const item = draft.items.find((x) => x.id === update.id)
@@ -985,8 +1225,26 @@ export function createTraining({ root, settingsRef, log, runProcess, audioUrl, d
     const checkpointSteps = clamp(payload.checkpointSteps, 10, steps, 100)
     const checkpointSec = clamp(payload.checkpointSec, 30, 3600, 300)
     const id = `t-${Date.now()}-${randomUUID().slice(0, 6)}`
-    const dir = ensureDir(sessionDir(id))
-    for (const sub of ['save', 'logs', 'extracted', 'previews']) ensureDir(join(dir, sub))
+    const saveRoot = voiceRoot(presetId)
+    const sessionBase = voiceSessionsRoot(presetId)
+    const dir = ensureDir(join(sessionBase, id))
+    for (const sub of ['save', 'logs', 'extracted', 'previews', 'dataset']) ensureDir(join(dir, sub))
+    const datasetDir = join(dir, 'dataset')
+    const sessionItems = draft.items.map((item, index) => {
+      const path = String(item.path || '')
+      if (!path || !isFile(path)) throw new Error(`训练音频不存在：${item.name || path}`)
+      const target = join(datasetDir, `${String(index + 1).padStart(3, '0')}_${safeName(basename(path))}`)
+      copyFileSync(path, target)
+      return {
+        id: item.id,
+        index: item.index,
+        name: item.name,
+        text: String(item.text || '').trim(),
+        path: target,
+        original: item.original || path,
+        durationSec: item.durationSec,
+      }
+    })
     const meta = {
       id,
       name: String(payload.name || `多音频训练 ${new Date().toLocaleString('zh-CN')}`).slice(0, 80),
@@ -999,7 +1257,11 @@ export function createTraining({ root, settingsRef, log, runProcess, audioUrl, d
       checkpointSteps,
       checkpointSec,
       pathMode,
-      targetPresetId: String(settings().train?.targetPresetId || payload.targetPresetId || ''),
+      presetId,
+      saveId: saveRoot ? basename(saveRoot) : '',
+      saveRoot,
+      mode: validMode(draft.mode),
+      targetPresetId: presetId || String(settings().train?.targetPresetId || payload.targetPresetId || ''),
       initWeights: init
         ? { name: init.name, r: init.r || null, source: init.source, importedAt: init.importedAt }
         : null,
@@ -1011,15 +1273,7 @@ export function createTraining({ root, settingsRef, log, runProcess, audioUrl, d
       datasetPath: join(dir, 'dataset.jsonl'),
       configPath: join(dir, 'config.yaml'),
       runLog: join(dir, 'run.log'),
-      items: draft.items.map((item) => ({
-        id: item.id,
-        index: item.index,
-        name: item.name,
-        text: String(item.text || '').trim(),
-        path: item.path,
-        original: item.original || item.path,
-        durationSec: item.durationSec,
-      })),
+      items: sessionItems,
       checkpoints: [],
       metrics: {},
       lastStep: 0,
@@ -1157,7 +1411,7 @@ export function createTraining({ root, settingsRef, log, runProcess, audioUrl, d
   }
 
   const exportPackage = async (payload = {}) => {
-    const draft = loadDraft(payload.draftId) || ensureDraft()
+    const draft = loadDraft(payload.draftId) || ensureDraft(payload.presetId)
     const session = payload.sessionId ? loadMeta(payload.sessionId) : null
     const items = session?.items?.length ? session.items : draft.items
     if (!items.length) throw new Error('还没有可导出的音频')
@@ -1267,12 +1521,16 @@ export function createTraining({ root, settingsRef, log, runProcess, audioUrl, d
   const openLog = async (payload = {}) => {
     const meta = loadMeta(payload.sessionId) || currentMeta()
     if (!meta) throw new Error('找不到训练会话')
-    const file = meta.runLog && isFile(meta.runLog)
-      ? meta.runLog
-      : meta.saveDir && isFile(join(meta.saveDir, 'train.log'))
-        ? join(meta.saveDir, 'train.log')
+    const file = payload.crash
+      ? meta.crashLog && isFile(meta.crashLog)
+        ? meta.crashLog
         : ''
-    if (!file) throw new Error('日志文件不存在或已删除')
+      : meta.runLog && isFile(meta.runLog)
+        ? meta.runLog
+        : meta.saveDir && isFile(join(meta.saveDir, 'train.log'))
+          ? join(meta.saveDir, 'train.log')
+          : ''
+    if (!file) throw new Error(payload.crash ? '崩溃日志不存在或已超过 3 天' : '日志文件不存在或已删除')
     if (process.platform === 'win32') {
       const escaped = file.replace(/'/g, "''")
       await runProcess('powershell.exe', ['-NoProfile', '-Command', `Start-Process -FilePath '${escaped}'`], dirname(file), 20_000)
@@ -1284,7 +1542,29 @@ export function createTraining({ root, settingsRef, log, runProcess, audioUrl, d
     return { ok: true, path: file }
   }
 
+  const cleanupCrashLogs = () => {
+    const cutoff = Date.now() - 3 * 24 * 60 * 60 * 1000
+    for (const meta of listMetas()) {
+      const dir = join(meta.sessionDir, 'crash')
+      if (!isDir(dir)) continue
+      try {
+        for (const name of readdirSync(dir)) {
+          if (!/^crash-.*\.log$/i.test(name)) continue
+          const file = join(dir, name)
+          if (statSync(file).mtimeMs < cutoff) rmSync(file, { force: true })
+        }
+      } catch {
+        /* ignore */
+      }
+      if (meta.crashLog && !isFile(meta.crashLog)) {
+        meta.crashLog = ''
+        saveMeta(meta)
+      }
+    }
+  }
+
   const cleanupLogs = () => {
+    cleanupCrashLogs()
     const days = clamp(trainCfg().logRetentionDays, 1, 365, 7)
     const cutoff = Date.now() - days * 24 * 60 * 60 * 1000
     for (const meta of listMetas()) {
@@ -1331,7 +1611,7 @@ export function createTraining({ root, settingsRef, log, runProcess, audioUrl, d
       case 'train.state':
         return { ok: true, train: state() }
       case 'train.draft.current': {
-        const draft = ensureDraft()
+        const draft = ensureDraft(payload.presetId)
         return { ok: true, draft: draftView(draft) }
       }
       case 'train.draft.new': {
@@ -1339,7 +1619,7 @@ export function createTraining({ root, settingsRef, log, runProcess, audioUrl, d
         return { ok: true, draft: draftView(draft) }
       }
       case 'train.draft.update': {
-        const draft = loadDraft(payload.draftId) || ensureDraft()
+        const draft = loadDraft(payload.draftId) || ensureDraft(payload.presetId)
         if (Array.isArray(payload.items)) {
           for (const update of payload.items) {
             const item = draft.items.find((x) => x.id === update.id)
@@ -1357,7 +1637,7 @@ export function createTraining({ root, settingsRef, log, runProcess, audioUrl, d
         return { ok: true, draft: draftView(draft) }
       }
       case 'train.draft.remove': {
-        const draft = loadDraft(payload.draftId) || ensureDraft()
+        const draft = loadDraft(payload.draftId) || ensureDraft(payload.presetId)
         const item = draft.items.find((x) => x.id === String(payload.itemId || ''))
         if (!item) throw new Error('找不到这个音频')
         for (const file of [item.original, item.path]) {
@@ -1375,7 +1655,7 @@ export function createTraining({ root, settingsRef, log, runProcess, audioUrl, d
         return { ok: true, draft: draftView(draft) }
       }
       case 'train.draft.removeMany': {
-        const draft = loadDraft(payload.draftId) || ensureDraft()
+        const draft = loadDraft(payload.draftId) || ensureDraft(payload.presetId)
         const ids = Array.isArray(payload.itemIds) ? [...new Set(payload.itemIds.map(String))] : []
         if (!ids.length) throw new Error('没有选中音频')
         const removeSet = new Set(ids)
@@ -1397,7 +1677,7 @@ export function createTraining({ root, settingsRef, log, runProcess, audioUrl, d
         return { ok: true, draft: draftView(draft), removed: ids.length }
       }
       case 'train.draft.reorder': {
-        const draft = loadDraft(payload.draftId) || ensureDraft()
+        const draft = loadDraft(payload.draftId) || ensureDraft(payload.presetId)
         const ids = Array.isArray(payload.itemIds) ? payload.itemIds.map(String) : []
         const byId = new Map(draft.items.map((item) => [item.id, item]))
         if (
@@ -1415,7 +1695,7 @@ export function createTraining({ root, settingsRef, log, runProcess, audioUrl, d
         return { ok: true, draft: draftView(draft) }
       }
       case 'train.draft.jsonl': {
-        const draft = loadDraft(payload.draftId) || ensureDraft()
+        const draft = loadDraft(payload.draftId) || ensureDraft(payload.presetId)
         const pathMode = payload.pathMode === 'normalized' ? 'normalized' : 'original'
         return {
           ok: true,
@@ -1426,10 +1706,14 @@ export function createTraining({ root, settingsRef, log, runProcess, audioUrl, d
           }),
         }
       }
+      case 'train.weights.init':
+        return importWeights({ ...payload, keepDraft: true })
       case 'train.importWeights':
         return importWeights(payload)
       case 'train.weights.clear':
         return clearImportedWeights(payload)
+      case 'train.mode':
+        return setMode(payload)
       case 'train.start':
         return startSession(payload)
       case 'train.pause':
@@ -1551,5 +1835,9 @@ export function createTraining({ root, settingsRef, log, runProcess, audioUrl, d
     importPreset,
     createDraft,
     resolveWeights: (path) => resolveWeightsSource(path),
+    presetInfo,
+    setMode,
+    ensurePreset,
+    migrateSessionsToSaves,
   }
 }

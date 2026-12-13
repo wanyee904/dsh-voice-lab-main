@@ -7,7 +7,7 @@ window.__ModuleLoader__.load({
     const h = React.createElement
 
     const PLUGIN_ID = 'dsh-voice-lab-main'
-    const PANEL_ID = 'voicelab-main-panel'
+    const PANEL_ID = 'voicelab-panel'
     const API = '/voice-lab-main/api'
     const LS_AUTO_READ = 'dsh.voice-lab-main.autoRead'
     const LS_AUTO_PLAY = 'dsh.voice-lab-main.autoPlay'
@@ -15,6 +15,18 @@ window.__ModuleLoader__.load({
     const AUTO_ARM_AT = Date.now() + 3000
     let SPEAK_LIMIT = 160
     let autoReadBusy = false
+    const EMOTIONS = [
+      { id: '', prompt: '' },
+      { id: 'happy', prompt: '开心，语气明亮，带笑意' },
+      { id: 'gentle', prompt: '温柔，语速稍慢，语气柔和' },
+      { id: 'sad', prompt: '难过，声音低沉，语速稍慢' },
+      { id: 'angry', prompt: '生气，语气强硬，语速稍快' },
+      { id: 'excited', prompt: '激动，语调上扬，充满活力' },
+      { id: 'shy', prompt: '害羞，声音轻，略带迟疑' },
+      { id: 'calm', prompt: '平静，语气平稳，语速自然' },
+      { id: 'tired', prompt: '疲惫，声音低缓，略带倦意' },
+      { id: 'custom', prompt: '' },
+    ]
 
     // ── 文案 ────────────────────────────────────────────────────────────────
     const ZH = {
@@ -23,7 +35,7 @@ window.__ModuleLoader__.load({
       'tab.studio': '训练台',
       'tab.train': '多音频训练',
       'tab.engine': '引擎设置',
-      'tab.history': '配音历史',
+      'tab.history': '设置',
       'engine.settings': '引擎设置',
       'engine.start': '启动引擎',
       'engine.starting': '启动中…',
@@ -45,13 +57,15 @@ window.__ModuleLoader__.load({
       'engine.voxcpm.stop': '停止',
       'engine.voxcpm.starting': '正在启动 VoxCPM，首次加载约 60 秒…',
       'engine.voxcpm.stopped': 'VoxCPM 已停止',
-      'engine.voxcpm.note': '使用引擎设置里配置的 VoxCPM 底座、LoRA 权重和参考音，参数保持设置里的值；常驻后不再每次重新加载（首次约 35–70 秒）。',
+      'engine.voxcpm.note': '使用当前 VoxCPM 的底座、LoRA 权重和参考音；常驻后不再每次重新加载（首次约 35–70 秒）。',
       'engine.voxcpm.python': 'VoxCPM Python',
       'engine.voxcpm.base': '底座目录',
       'engine.voxcpm.weights': '权重目录',
       'engine.voxcpm.cfg': 'cfg_value',
       'engine.voxcpm.steps': 'inference_timesteps',
       'engine.voxcpm.seed': 'seed',
+      'engine.voxcpm.normalize': 'normalize（文本规范化）',
+      'engine.voxcpm.normalizeDesc': '开启后在模型生成前执行 VoxCPM 的文本规范化；关闭为 VoxCPM 默认行为。修改后会重启常驻进程，下一次合成生效。',
       'engine.voxcpm.quality': '改 cfg / timesteps / seed 会改变音色或稳定性；要“质量不变”，保持 2.0 / 20 / 1234。',
       'library': '声线库',
       'newPreset': '新增预设',
@@ -98,6 +112,19 @@ window.__ModuleLoader__.load({
       'reader.auto.hint': '使用预设原来的引擎，质量不变。',
       'reader.voxcpm.hint': '本地 VoxCPM 常驻，使用引擎设置里的全局 VoxCPM 权重，不是当前预设载入的权重；要听当前预设自己的权重请选「跟随预设」。',
       'reader.moss.hint': 'MOSS 引擎；若预设没有 MOSS 参考音，会改用内置音色，声线会变。',
+      'reader.emotion': '情绪',
+      'reader.emotion.hint': 'VoxCPM 2 会按这里的描述控制语气；MOSS 不支持情绪，命令/HTTP 引擎需自行使用 {emotion}。',
+      'reader.emotion.placeholder': '也可以自己写，例如：压低声音，带一点鼻音',
+      'emotion.natural': '自然（默认）',
+      'emotion.happy': '开心',
+      'emotion.gentle': '温柔',
+      'emotion.sad': '难过',
+      'emotion.angry': '生气',
+      'emotion.excited': '激动',
+      'emotion.shy': '害羞',
+      'emotion.calm': '平静',
+      'emotion.tired': '疲惫',
+      'emotion.custom': '自定义…',
       'speak': '朗读台词',
       'speaking': '正在合成…',
       'finish': '完成训练并保存',
@@ -198,7 +225,7 @@ window.__ModuleLoader__.load({
       'tab.studio': 'Studio',
       'tab.train': 'Multi-audio training',
       'tab.engine': 'Engine',
-      'tab.history': 'History',
+      'tab.history': 'Settings',
       'engine.settings': 'Engine',
       'engine.start': 'Start engine',
       'engine.starting': 'Starting…',
@@ -220,13 +247,15 @@ window.__ModuleLoader__.load({
       'engine.voxcpm.stop': 'Stop',
       'engine.voxcpm.starting': 'Starting VoxCPM; first load takes about 60s…',
       'engine.voxcpm.stopped': 'VoxCPM stopped',
-      'engine.voxcpm.note': 'Uses the current 当前 VoxCPM v1.1.0 base, LoRA weights, and reference with unchanged parameters, so quality stays the same; once resident it no longer reloads every call (first load 35–70s).',
+      'engine.voxcpm.note': 'Uses the current VoxCPM base, LoRA weights, and reference; once resident it no longer reloads every call (first load 35–70s).',
       'engine.voxcpm.python': 'VoxCPM Python',
       'engine.voxcpm.base': 'Base model directory',
       'engine.voxcpm.weights': 'Weights directory',
       'engine.voxcpm.cfg': 'cfg_value',
       'engine.voxcpm.steps': 'inference_timesteps',
       'engine.voxcpm.seed': 'seed',
+      'engine.voxcpm.normalize': 'normalize (text normalization)',
+      'engine.voxcpm.normalizeDesc': 'Normalize text with VoxCPM before generation. Off is VoxCPM default. Changing it restarts the resident worker; applies to the next synthesis.',
       'engine.voxcpm.quality': 'Changing cfg / timesteps / seed changes voice or stability; keep 2.0 / 20 / 1234 to preserve quality.',
       'library': 'Voices',
       'newPreset': 'New preset',
@@ -273,6 +302,19 @@ window.__ModuleLoader__.load({
       'reader.auto.hint': 'Use the preset’s original engine; quality unchanged.',
       'reader.voxcpm.hint': 'Local VoxCPM resident using the global VoxCPM weights from engine settings, not the weights loaded into this preset; choose Follow preset to hear this preset’s own weights.',
       'reader.moss.hint': 'MOSS engine; if the preset has no MOSS reference it falls back to a built-in voice, so the voice changes.',
+      'reader.emotion': 'Emotion',
+      'reader.emotion.hint': 'VoxCPM 2 uses this description to control delivery; MOSS ignores it, and command/HTTP engines must use {emotion} themselves.',
+      'reader.emotion.placeholder': 'Or describe it, e.g. lower voice, a little nasal',
+      'emotion.natural': 'Natural (default)',
+      'emotion.happy': 'Happy',
+      'emotion.gentle': 'Gentle',
+      'emotion.sad': 'Sad',
+      'emotion.angry': 'Angry',
+      'emotion.excited': 'Excited',
+      'emotion.shy': 'Shy',
+      'emotion.calm': 'Calm',
+      'emotion.tired': 'Tired',
+      'emotion.custom': 'Custom…',
       'speak': 'Read line',
       'speaking': 'Synthesizing…',
       'finish': 'Finish training & save',
@@ -421,6 +463,7 @@ window.__ModuleLoader__.load({
       pause: ['M8 5v14', 'M16 5v14'],
       stop: ['M6 6h12v12H6z'],
       open: ['M14 3h7v7', 'M10 14L21 3', 'M21 14v5a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h5'],
+      folder: ['M3 7a2 2 0 0 1 2-2h5l2 2h7a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2Z'],
       download: ['M12 4v11', 'M7 10l5 5 5-5', 'M5 20h14'],
       upload: ['M12 20V8', 'M7 13l5-5 5 5', 'M5 4h14'],
     }
@@ -643,11 +686,15 @@ window.__ModuleLoader__.load({
       const [busy, setBusy] = useState('')
       const [tab, setTab] = useState('studio')
       const [selectedId, setSelectedId] = useState('')
+      const [trainAudioOpen, setTrainAudioOpen] = useState(false)
       const [toast, setToast] = useState('')
       const [creating, setCreating] = useState(false)
       const [draft, setDraft] = useState({ name: '', note: '', engine: 'moss', remoteVoice: '' })
       const [line, setLine] = useState('你好，我是你的新声线。今天也要一起好好干活。')
       const [readEngine, setReadEngine] = useState('auto')
+      const [emotion, setEmotion] = useState('')
+      const [emotionChoice, setEmotionChoice] = useState('')
+      const [customEmotion, setCustomEmotion] = useState('')
       const [pendingFiles, setPendingFiles] = useState([])
       const [preferNew, setPreferNew] = useState(true)
       const [previewUrl, setPreviewUrl] = useState('')
@@ -678,10 +725,15 @@ window.__ModuleLoader__.load({
       const autoPlayArmedRef = useRef(false)
       const stateRef = useRef(null)
       const uiSaveTimerRef = useRef(null)
+      const emotionSaveTimerRef = useRef(null)
       const uiHydratedRef = useRef(false)
       const uiSettingsRef = useRef({})
 
       const t = useCallback((key, fallback, vars) => tr(ctx, key, fallback, vars), [ctx])
+      const presets = data?.presets || []
+      const selected = presets.find((p) => p.id === selectedId) || null
+      const selectedSave =
+        (data?.saves || []).find((s) => s.id === selected?.saveId || s.presetId === selectedId) || null
 
       const saveUi = useCallback((patch, immediate) => {
         if (!patch) return
@@ -729,7 +781,7 @@ window.__ModuleLoader__.load({
         if (!data || uiHydratedRef.current) return
         uiHydratedRef.current = true
         const ui = data.settings?.ui || {}
-        if (['studio', 'train', 'engine', 'history'].includes(ui.tab)) setTab(ui.tab)
+        if (['studio', 'train', 'engine', 'history', 'setting'].includes(ui.tab)) setTab(ui.tab)
         if (typeof ui.autoRead === 'boolean') setLocalAutoRead(ui.autoRead)
         if (typeof ui.autoPlay === 'boolean') setLocalAutoPlay(ui.autoPlay)
         if (ui.preferNew === false) setPreferNew(false)
@@ -760,7 +812,23 @@ window.__ModuleLoader__.load({
         const ui = uiSettingsRef.current || {}
         const saved = ui.readEngineByPreset?.[selectedId] || 'auto'
         setReadEngine(['auto', 'voxcpm', 'moss', 'openai', 'httpjson', 'command'].includes(saved) ? saved : 'auto')
-      }, [selectedId])
+        const fromSave = selected?.emotion
+        const savedEmotion = String(fromSave || ui.emotionByPreset?.[selectedId] || '')
+        const known = EMOTIONS.find((item) => item.prompt && item.prompt === savedEmotion)
+        if (known) {
+          setEmotionChoice(known.id)
+          setEmotion(savedEmotion)
+          setCustomEmotion('')
+        } else if (savedEmotion) {
+          setEmotionChoice('custom')
+          setEmotion(savedEmotion)
+          setCustomEmotion(savedEmotion)
+        } else {
+          setEmotionChoice('')
+          setEmotion('')
+          setCustomEmotion('')
+        }
+      }, [selectedId, selected?.emotion])
 
       // 自动播放新配音
       useEffect(() => {
@@ -855,10 +923,9 @@ window.__ModuleLoader__.load({
         [refresh, t],
       )
 
-      const presets = data?.presets || []
       const userPresets = presets.filter((p) => p.kind !== 'builtin')
       const builtinPresets = presets.filter((p) => p.kind === 'builtin')
-      const selected = presets.find((p) => p.id === selectedId) || null
+      const selectedTrainInfo = data?.train?.byPresetInfo?.[selected?.id] || null
       const activeId = data?.activePresetId || ''
       const voiceEnabled = data?.settings?.voiceEnabled !== false
       const engine = data?.engine || { state: 'stopped', detail: '' }
@@ -893,6 +960,55 @@ window.__ModuleLoader__.load({
         setLine(value)
         saveUi({ line: value })
       }
+      const saveEmotion = (value, immediate = true) => {
+        if (!selectedId) return
+        const presetId = selectedId
+        const saveId = selected?.saveId || ''
+        const cleaned = String(value || '').trim().slice(0, 80)
+        const ui = uiSettingsRef.current || {}
+        const map = { ...(ui.emotionByPreset || {}) }
+        if (cleaned) map[presetId] = cleaned
+        else delete map[presetId]
+        uiSettingsRef.current = { ...ui, emotionByPreset: map }
+        if (emotionSaveTimerRef.current) clearTimeout(emotionSaveTimerRef.current)
+        const send = () => {
+          emotionSaveTimerRef.current = null
+          const fallback = () => post('ui.update', { patch: { emotionByPreset: { [presetId]: cleaned } } }).catch(() => {})
+          if (saveId) {
+            post('saves.emotion.update', { id: saveId, presetId, text: cleaned }).catch(fallback)
+          } else {
+            fallback()
+          }
+        }
+        if (immediate) send()
+        else emotionSaveTimerRef.current = setTimeout(send, 600)
+      }
+      const changeEmotionChoice = (value) => {
+        setEmotionChoice(value)
+        if (value === 'custom') {
+          const next = customEmotion.trim().slice(0, 80)
+          setEmotion(next)
+          saveEmotion(next)
+          return
+        }
+        if (!value) {
+          setEmotion('')
+          setCustomEmotion('')
+          saveEmotion('')
+          return
+        }
+        const found = EMOTIONS.find((item) => item.id === value)
+        const prompt = found?.prompt || ''
+        setEmotion(prompt)
+        setCustomEmotion('')
+        saveEmotion(prompt)
+      }
+      const changeCustomEmotion = (value) => {
+        const next = String(value || '').slice(0, 80)
+        setCustomEmotion(next)
+        setEmotion(next)
+        saveEmotion(next, false)
+      }
 
       const activatePreset = () =>
         run('选择预设', () => post('preset.select', { presetId: selected.id }), t('toast.selected', '已设为当前声线'))
@@ -910,28 +1026,16 @@ window.__ModuleLoader__.load({
       const resumeUsingVoice = () =>
         run('恢复使用', () => post('preset.select', { presetId: selected.id }), t('toast.resumedUsing', '已恢复使用当前声线'))
 
-      const usePresetForTraining = () =>
+      const openTraining = () =>
         run(
-          '导入训练',
+          '开启训练',
           async () => {
-            const res = await post('train.importPreset', { presetId: selected.id })
+            const res = await post('train.openPreset', { presetId: selected.id })
             await refresh(true)
             changeTab('train')
             return res
           },
-          t('train.imported', '已导入多音频训练'),
-        )
-
-      const usePresetAsTrainTarget = () =>
-        run(
-          '锁定训练目标',
-          async () => {
-            const res = await post('train.bindPreset', { presetId: selected.id })
-            await refresh(true)
-            changeTab('train')
-            return res
-          },
-          t('train.target.bound', '已锁定为多音频训练目标'),
+          t('train.opened', '已进入当前声线的训练空间'),
         )
 
       const createPreset = async () => {
@@ -1010,6 +1114,7 @@ window.__ModuleLoader__.load({
               text: line,
               savePreview: true,
               engine: readEngine === 'auto' ? undefined : readEngine,
+              emotion: emotion.trim(),
             })
             setPreviewUrl(res.previewUrl || res.url || '')
             if (res.warning) setSpeakError(res.warning)
@@ -1112,13 +1217,33 @@ window.__ModuleLoader__.load({
         run('保存设置', () => post('settings.update', { settings: patch }), message || t('toast.saved', '已保存'))
 
       const startEngine = () => run('启动引擎', () => post('engine.start'), t('engine.ready', '已就绪'))
+      const defaultEngine = data?.settings?.engine || 'moss'
+      const changeDefaultEngine = (value) =>
+        run('切换引擎', () => post('settings.update', { settings: { engine: value } }), t('engine.switched', '已切换默认引擎'))
 
       const engineState = engine.state || 'stopped'
       const engineChip = h(
         'span',
         { className: 'vl-engine', 'data-state': engineState, title: engine.detail || '' },
         h('i', null),
-        `${engineLabel(ctx, engine.mode || data?.settings?.engine || 'moss')} · ${stateLabel(ctx, engineState)}`,
+        `${engineLabel(ctx, engine.mode || defaultEngine)} · ${stateLabel(ctx, engineState)}`,
+      )
+      const enginePicker = h(
+        'label',
+        { className: 'vl-head-engine', title: t('engine.pick', '选择要启动/使用的引擎') },
+        h('span', { className: 'vl-muted' }, t('engine.pickShort', '引擎')),
+        h(
+          'select',
+          {
+            className: 'vl-input vl-input-sm',
+            value: defaultEngine,
+            onChange: (e) => changeDefaultEngine(e.target.value),
+            disabled: !!busy,
+          },
+          ['moss', 'voxcpm', 'openai', 'httpjson', 'command'].map((id) =>
+            h('option', { key: id, value: id }, engineLabel(ctx, id)),
+          ),
+        ),
       )
       const fairyConflict = localAutoRead && fairyAutoVoiceOn()
 
@@ -1163,6 +1288,44 @@ window.__ModuleLoader__.load({
               h('option', { value: 'moss' }, t('reader.moss', 'MOSS-TTS-Nano（会换声线）')),
             ),
             h('span', { className: 'vl-muted vl-reader-hint' }, readerModelHint),
+          ),
+          h(
+            'div',
+            { className: 'vl-reader-model' },
+            h('span', { className: 'vl-label' }, t('reader.emotion', '情绪')),
+            h(
+              'select',
+              {
+                className: 'vl-input vl-input-sm',
+                value: emotionChoice,
+                onChange: (e) => changeEmotionChoice(e.target.value),
+                title: t('reader.emotion.hint', 'VoxCPM 2 会按这里的描述控制语气；MOSS 不支持情绪。'),
+              },
+              EMOTIONS.map((item) =>
+                h(
+                  'option',
+                  { value: item.id },
+                  t(`emotion.${item.id || 'natural'}`, item.id || '自然（默认）'),
+                ),
+              ),
+            ),
+            emotionChoice === 'custom'
+              ? h('input', {
+                  className: 'vl-input vl-input-sm vl-emotion-custom',
+                  value: customEmotion,
+                  maxLength: 80,
+                  placeholder: t('reader.emotion.placeholder', '也可以自己写，例如：压低声音，带一点鼻音'),
+                  onChange: (e) => changeCustomEmotion(e.target.value),
+                })
+              : null,
+            h(
+              'span',
+              { className: 'vl-muted vl-reader-hint' },
+              t(
+                'reader.emotion.hint',
+                'VoxCPM 2 会按这里的描述控制语气；MOSS 不支持情绪，命令/HTTP 引擎需自行使用 {emotion}。',
+              ),
+            ),
           ),
           readOnly
             ? h(
@@ -1251,6 +1414,7 @@ window.__ModuleLoader__.load({
           h(
             'div',
             { className: 'vl-head-actions' },
+            enginePicker,
             engineChip,
             fairyConflict
               ? h(
@@ -1273,7 +1437,7 @@ window.__ModuleLoader__.load({
         h(
           'nav',
           { className: 'vl-tabs' },
-          ['studio', 'train', 'engine', 'history'].map((key) =>
+          ['studio', 'train', 'engine', 'history', 'setting'].map((key) =>
             h(
               'button',
               {
@@ -1370,7 +1534,6 @@ window.__ModuleLoader__.load({
                                 h('span', { className: 'vl-chip', 'data-tone': selected.status === 'ready' ? 'ok' : 'warn' }, selected.status === 'ready' ? t('status.ready', '已保存') : t('status.training', '训练中')),
                                 selected.id === activeId ? h('span', { className: 'vl-chip', 'data-tone': 'brand' }, t('current', '当前使用')) : null,
                                 selected.id === activeId && !voiceEnabled ? h('span', { className: 'vl-chip', 'data-tone': 'warn' }, t('stoppedUsing', '已停止使用')) : null,
-                                selected.id === data.train?.targetPresetId ? h('span', { className: 'vl-chip', 'data-tone': 'brand' }, t('train.targetChip', '训练目标')) : null,
                                 selected.locked ? h('span', { className: 'vl-chip', 'data-tone': 'idle', title: selected.lockReason || '' }, t('locked', '只读')) : null,
                               ),
                               h(
@@ -1415,23 +1578,11 @@ window.__ModuleLoader__.load({
                                     Btn,
                                     {
                                       icon: 'mic',
-                                      onClick: usePresetForTraining,
+                                      onClick: openTraining,
                                       disabled: !!busy || selected.locked,
-                                      title: selected.locked ? t('train.locked', '只读声线不能导入训练') : '',
+                                      title: selected.locked ? t('train.locked', '只读声线不能训练') : '',
                                     },
-                                    t('train.usePreset', '用此声线训练'),
-                                  )
-                                : null,
-                              selected.kind !== 'builtin'
-                                ? h(
-                                    Btn,
-                                    {
-                                      icon: 'lock',
-                                      onClick: usePresetAsTrainTarget,
-                                      disabled: !!busy || selected.locked,
-                                      title: selected.locked ? t('train.locked', '只读声线不能设为训练目标') : '',
-                                    },
-                                    t('train.multi', '多音频训练'),
+                                    t('train.open', '开启训练'),
                                   )
                                 : null,
                               selected.kind === 'builtin'
@@ -1439,16 +1590,98 @@ window.__ModuleLoader__.load({
                                 : null,
                             ),
                           ),
-                          selected.reference?.url
-                            ? h(
-                                'div',
-                                { className: 'vl-audio-strip' },
-                                h('span', { className: 'vl-audio-label' }, t('ref', '参考音')),
-                                h('audio', { controls: true, preload: 'none', src: `${selected.reference.url}?t=${encodeURIComponent(selected.reference.builtAt || '')}` }),
-                                h('span', { className: 'vl-muted' }, formatSeconds(selected.reference.durationSec)),
-                              )
-                            : null,
+                          selectedTrainInfo?.mode === 'multi'
+                            ? (selectedTrainInfo.draft?.items || []).length
+                              ? h(
+                                  'div',
+                                  { className: 'vl-train-audio-block' },
+                                  h(
+                                    Btn,
+                                    {
+                                      size: 'sm',
+                                      kind: 'ghost',
+                                      icon: trainAudioOpen ? 'close' : 'play',
+                                      onClick: () => setTrainAudioOpen((value) => !value),
+                                    },
+                                    t('train.audioList', '训练音频 {n} 段 · {action}', {
+                                      n: selectedTrainInfo.draft.items.length,
+                                      action: trainAudioOpen ? '收起' : '展开',
+                                    }),
+                                  ),
+                                  trainAudioOpen
+                                    ? h(
+                                        'div',
+                                        { className: 'vl-train-audio-list' },
+                                        selectedTrainInfo.draft.items.map((item) =>
+                                          h(
+                                            'div',
+                                            { key: item.id, className: 'vl-train-audio-row' },
+                                            h('span', { className: 'vl-muted' }, `[${item.index}] ${item.name}`),
+                                            item.url ? h('audio', { controls: true, preload: 'none', src: item.url }) : null,
+                                          ),
+                                        ),
+                                      )
+                                    : null,
+                                )
+                              : null
+                            : selected.reference?.url
+                              ? h(
+                                  'div',
+                                  { className: 'vl-audio-strip' },
+                                  h('span', { className: 'vl-audio-label' }, selectedTrainInfo?.mode === 'weights' ? '参考音（权重模式）' : t('ref', '参考音')),
+                                  h('audio', { controls: true, preload: 'none', src: `${selected.reference.url}?t=${encodeURIComponent(selected.reference.builtAt || '')}` }),
+                                  h('span', { className: 'vl-muted' }, formatSeconds(selected.reference.durationSec)),
+                                )
+                              : null,
                         ),
+                        selectedSave
+                          ? h(
+                              'section',
+                              { className: 'vl-card' },
+                              h(
+                                'div',
+                                { className: 'vl-card-head' },
+                                h('span', { className: 'vl-card-title' }, '声线存档'),
+                                h(
+                                  'div',
+                                  { className: 'vl-actions' },
+                                  h(
+                                    Btn,
+                                    {
+                                      size: 'sm',
+                                      icon: 'folder',
+                                      onClick: () => post('saves.open', { id: selectedSave.id }).catch((e) => setError(String(e?.message || e))),
+                                    },
+                                    '打开存档',
+                                  ),
+                                  h(
+                                    Btn,
+                                    {
+                                      size: 'sm',
+                                      kind: 'ghost',
+                                      icon: 'folder',
+                                      onClick: () => post('saves.open', { id: selectedSave.id, sub: 'train' }).catch((e) => setError(String(e?.message || e))),
+                                    },
+                                    '训练目录',
+                                  ),
+                                ),
+                              ),
+                              h(
+                                'div',
+                                { className: 'vl-kv' },
+                                h('span', null, '引擎'),
+                                h('code', null, selectedSave.engineConfig?.engine || selectedSave.engine || 'voxcpm'),
+                                h('span', null, '权重'),
+                                h('span', null, selectedSave.engineConfig?.hasWeights ? '已载入声线权重' : '跟随全局 / 未载入'),
+                                h('span', null, '训练记录'),
+                                h('span', null, `${selectedSave.sessionCount || 0} 个会话`),
+                                h('span', null, '情绪'),
+                                h('span', null, selectedSave.emotion || '自然'),
+                                h('span', null, '路径'),
+                                h('code', { title: selectedSave.path || '' }, selectedSave.path || '—'),
+                              ),
+                            )
+                          : null,
                         selected.kind === 'builtin'
                           ? h(
                               React.Fragment,
@@ -1468,26 +1701,7 @@ window.__ModuleLoader__.load({
                                 ),
                                 renderTextReader(true),
                               )
-                            : selected.id === data.train?.targetPresetId
-                              ? h(
-                                  React.Fragment,
-                                  null,
-                                  h(
-                                    'section',
-                                    { className: 'vl-card vl-note-card' },
-                                    h(Icon, { name: 'lock', size: 15 }),
-                                    h(
-                                      'span',
-                                      null,
-                                      t(
-                                        'train.target.note',
-                                        '此声线已锁定为多音频训练目标：训练检查点会自动导入，期间不能修改、删除或重建；只能选择、朗读和使用。到「多音频训练」页可解除锁定。',
-                                      ),
-                                    ),
-                                  ),
-                                  renderTextReader(false),
-                                )
-                              : h(
+                            : h(
                               React.Fragment,
                               null,
                               h(
@@ -1748,6 +1962,22 @@ window.__ModuleLoader__.load({
                 t,
               })
             : null,
+          tab === 'setting'
+            ? h(SettingPanel, {
+                key: 'setting',
+                ctx,
+                data,
+                busy,
+                run,
+                refresh,
+                localAutoRead,
+                toggleAutoRead,
+                localAutoPlay,
+                toggleAutoPlay,
+                saveSetting,
+                t,
+              })
+            : null,
         ),
         h(Toast, { text: toast }),
         creating ? h(NewPresetModal, { ctx, draft, setDraft, onClose: () => setCreating(false), onCreate: createPreset, busy, t, data }) : null,
@@ -1834,9 +2064,42 @@ window.__ModuleLoader__.load({
 
     // ── 引擎设置 ────────────────────────────────────────────────────────────
     function EnginePanel({ ctx, data, busy, run, toast, setToast, startEngine, t }) {
+      const selectedPreset = (data.presets || []).find((p) => p.id === data.activePresetId) || null
+      const selectedSave = (data.saves || []).find((s) => s.id === selectedPreset?.saveId) || null
       const [form, setForm] = useState(() => JSON.parse(JSON.stringify(data.settings || {})))
+      const [voiceEngine, setVoiceEngine] = useState(() => JSON.parse(JSON.stringify(selectedSave?.engineConfig || {})))
       const [probe, setProbe] = useState(null)
       const [dirty, setDirty] = useState(false)
+      const [newVoiceName, setNewVoiceName] = useState('我的声线')
+      const createVoice = () =>
+        run(
+          '创建专属声线',
+          async () => {
+            const r = await post('preset.create', { name: newVoiceName.trim() || '我的声线', engine: voiceEngine.engine || 'voxcpm' })
+            if (r?.preset?.id) await post('preset.select', { presetId: r.preset.id })
+            return r
+          },
+          '已创建专属声线',
+        )
+      useEffect(() => {
+        setVoiceEngine(JSON.parse(JSON.stringify(selectedSave?.engineConfig || {})))
+      }, [selectedSave?.id, selectedSave?.updatedAt])
+      const saveVoiceEngine = () =>
+        run(
+          '保存声线引擎',
+          async () => {
+            if (!selectedSave) throw new Error('当前没有可绑定的声线存档')
+            return post('saves.engine.update', { id: selectedSave.id, engine: voiceEngine })
+          },
+          '声线引擎已保存',
+        )
+      const updateVoiceEngine = (key, value) => setVoiceEngine((cur) => ({ ...cur, [key]: value }))
+      const updateSection = (section, key, value) =>
+        setVoiceEngine((cur) => {
+          const next = { ...cur }
+          next[section] = { ...(next[section] || {}), [key]: value }
+          return next
+        })
       const formRef = useRef(form)
       const dirtyRef = useRef(dirty)
       formRef.current = form
@@ -1888,17 +2151,17 @@ window.__ModuleLoader__.load({
           '保存设置',
           async () => {
             const payload = {
-              engine: form.engine,
-              moss: form.moss,
-              openai: form.openai,
-              httpjson: form.httpjson,
-              command: form.command,
-              voxcpm: form.voxcpm,
-              residentModel: form.residentModel,
-              autoSpeakDouyin: form.autoSpeakDouyin,
-              autoSpeakAssistant: form.autoSpeakAssistant,
-              douyinPresetId: form.douyinPresetId,
-              maxSpeakChars: form.maxSpeakChars,
+              engine: voiceEngine.engine,
+              moss: voiceEngine.moss,
+              openai: voiceEngine.openai,
+              httpjson: voiceEngine.httpjson,
+              command: voiceEngine.command,
+              voxcpm: voiceEngine.voxcpm,
+              residentModel: voiceEngine.residentModel,
+              autoSpeakDouyin: voiceEngine.autoSpeakDouyin,
+              autoSpeakAssistant: voiceEngine.autoSpeakAssistant,
+              douyinPresetId: voiceEngine.douyinPresetId,
+              maxSpeakChars: voiceEngine.maxSpeakChars,
             }
             const r = await fetch(`${API}/action`, {
               method: 'POST',
@@ -1923,8 +2186,8 @@ window.__ModuleLoader__.load({
           const json = await r.json().catch(() => ({ ok: false, error: '接口返回非 JSON' }))
           if (!r.ok || json.ok === false) throw new Error(json.error || `HTTP ${r.status}`)
           setProbe(json)
-          if (!form.moss.pythonPath && json.detectedPython) {
-            setForm((cur) => ({ ...cur, moss: { ...cur.moss, pythonPath: json.detectedPython } }))
+          if (!voiceEngine.moss?.pythonPath && json.detectedPython) {
+            updateSection('moss', 'pythonPath', json.detectedPython)
           }
           setToast(t('toast.probe', '环境检测完成'))
           return json
@@ -1945,7 +2208,64 @@ window.__ModuleLoader__.load({
           h(
             'div',
             { className: 'vl-card-head' },
-            h('span', { className: 'vl-card-title' }, t('engine.config', '引擎配置')),
+            h('span', { className: 'vl-card-title' }, '当前声线引擎'),
+            h(
+              'div',
+              { className: 'vl-actions' },
+              selectedSave
+                ? h(Btn, { size: 'sm', icon: 'folder', onClick: () => run('打开声线目录', () => post('saves.open', { id: selectedSave.id }), '已打开') }, '打开目录')
+                : null,
+              h(Btn, { size: 'sm', kind: 'primary', icon: 'check', onClick: saveVoiceEngine, disabled: !!busy || !selectedSave }, t('save', '保存')),
+            ),
+          ),
+          selectedPreset
+            ? h('div', { className: 'vl-kv' }, h('span', null, '绑定声线'), h('strong', null, selectedPreset.name))
+            : h(
+                'div',
+                { className: 'vl-empty-create' },
+                h('p', { className: 'vl-help' }, '还没有选择声线。创建一条专属声线后，训练素材、权重、引擎配置和情绪都会保存在它自己的目录里。'),
+                h(
+                  'div',
+                  { className: 'vl-toolbar' },
+                  h(TextInput, { value: newVoiceName, onChange: (e) => setNewVoiceName(e.target.value), placeholder: '例如：我的新声线' }),
+                  h(Btn, { kind: 'primary', icon: 'plus', onClick: createVoice, disabled: !!busy }, '创建属于自己的声线'),
+                ),
+              ),
+          selectedSave
+            ? h(
+                'div',
+                { className: 'vl-form-grid' },
+                h(
+                  Field,
+                  { label: '该声线使用的引擎' },
+                  h(
+                    'select',
+                    { className: 'vl-input', value: voiceEngine.engine || selectedSave.engine || 'voxcpm', onChange: (e) => updateVoiceEngine('engine', e.target.value) },
+                    ['voxcpm', 'command', 'moss', 'openai', 'httpjson'].map((id) => h('option', { key: id, value: id }, engineLabel(ctx, id))),
+                  ),
+                ),
+                h(Field, { label: t('engine.voxcpm.python', 'VoxCPM Python') }, h(TextInput, { value: voiceEngine.pythonPath || '', onChange: (e) => updateVoiceEngine('pythonPath', e.target.value) })),
+                h(Field, { label: t('engine.voxcpm.base', '底座目录') }, h(TextInput, { value: voiceEngine.baseModel || '', onChange: (e) => updateVoiceEngine('baseModel', e.target.value) })),
+                h(Field, { label: t('engine.voxcpm.weights', '权重目录') }, h(TextInput, { value: voiceEngine.weightsDir || '', onChange: (e) => updateVoiceEngine('weightsDir', e.target.value) })),
+                h(Field, { label: t('engine.voxcpm.cfg', 'cfg_value') }, h(TextInput, { type: 'number', min: 0.1, max: 10, step: 0.1, value: voiceEngine.cfgValue ?? 2, onChange: (e) => updateVoiceEngine('cfgValue', Number(e.target.value)) })),
+                h(Field, { label: t('engine.voxcpm.steps', 'inference_timesteps') }, h(TextInput, { type: 'number', min: 4, max: 100, value: voiceEngine.steps ?? 20, onChange: (e) => updateVoiceEngine('steps', Number(e.target.value)) })),
+                h(Field, { label: t('engine.voxcpm.seed', 'seed') }, h(TextInput, { type: 'number', value: voiceEngine.seed ?? 1234, onChange: (e) => updateVoiceEngine('seed', Number(e.target.value)) })),
+                h(Switch, {
+                  on: voiceEngine.normalize === true,
+                  onChange: (v) => updateVoiceEngine('normalize', v),
+                  label: t('engine.voxcpm.normalize', 'normalize（文本规范化）'),
+                  desc: '只对这条声线生效；保存后下次合成使用',
+                }),
+              )
+            : null,
+        ),
+        h(
+          'section',
+          { className: 'vl-card' },
+          h(
+            'div',
+            { className: 'vl-card-head' },
+            h('span', { className: 'vl-card-title' }, '当前声线 · MOSS / 运行时'),
             h(
               'div',
               { className: 'vl-actions' },
@@ -1958,7 +2278,7 @@ window.__ModuleLoader__.load({
           h(
             'div',
             { className: 'vl-status-row' },
-            h('span', { className: 'vl-engine', 'data-state': engineState }, h('i', null), `${engineLabel(ctx, engine.mode || form.engine)} · ${stateLabel(ctx, engineState)}`),
+            h('span', { className: 'vl-engine', 'data-state': engineState }, h('i', null), `${engineLabel(ctx, engine.mode || voiceEngine.engine)} · ${stateLabel(ctx, engineState)}`),
             engine.detail ? h('span', { className: 'vl-muted vl-ellipsis', title: engine.detail }, engine.detail) : null,
           ),
           probe
@@ -1976,103 +2296,33 @@ window.__ModuleLoader__.load({
                   ),
                 ),
                 probe.hint ? h('div', { className: 'vl-help' }, probe.hint) : null,
-                probe.detectedPython && !form.moss.pythonPath
-                  ? h(Btn, { size: 'sm', onClick: () => update('moss', 'pythonPath', probe.detectedPython) }, `使用 ${probe.detectedPython}`)
+                probe.detectedPython && !voiceEngine.moss?.pythonPath
+                  ? h(Btn, { size: 'sm', onClick: () => updateSection('moss', 'pythonPath', probe.detectedPython) }, `使用 ${probe.detectedPython}`)
                   : null,
               )
             : null,
+          h('p', { className: 'vl-help' }, '启动/停止是全局运行时；下面的 MOSS 参数会跟着当前声线保存，合成时载入这套参数，不改动其他声线。'),
           h(
             'div',
             { className: 'vl-form-grid' },
-            h(
-              Field,
-              { label: '默认引擎' },
-              h(
-                'select',
-                { className: 'vl-input', value: form.engine, onChange: (e) => updateTop('engine', e.target.value) },
-                ['moss', 'voxcpm', 'openai', 'httpjson', 'command'].map((id) => h('option', { key: id, value: id }, engineLabel(ctx, id))),
-              ),
-            ),
-            h(
-              Field,
-              { label: t('engine.resident', '常驻语音模型'), hint: '只常驻一个；切换会停掉另一个，避免显存/内存占用' },
-              h(
-                'select',
-                { className: 'vl-input', value: form.residentModel || 'moss', onChange: (e) => updateTop('residentModel', e.target.value) },
-                h('option', { value: 'moss' }, 'MOSS-TTS-Nano（CPU，快）'),
-                h('option', { value: 'voxcpm' }, 'VoxCPM（GPU，高质量，首次约 60 秒）'),
-                h('option', { value: 'none' }, '不常驻（按需启动）'),
-              ),
-            ),
             h(Field, { label: t('engine.moss.voice', '默认内置音色') }, h(
               'select',
-              { className: 'vl-input', value: form.moss?.builtinVoice || 'Junhao', onChange: (e) => update('moss', 'builtinVoice', e.target.value) },
+              { className: 'vl-input', value: voiceEngine.moss?.builtinVoice || 'Junhao', onChange: (e) => updateSection('moss', 'builtinVoice', e.target.value) },
               voices.map((v) => h('option', { key: v.voice, value: v.voice }, `${v.voice} · ${v.group}`)),
             )),
-            h(Field, { label: t('engine.moss.python', 'Python 路径') }, h(TextInput, { value: form.moss?.pythonPath || '', onChange: (e) => update('moss', 'pythonPath', e.target.value), placeholder: 'C:\\...\\envs\\moss-tts-nano\\python.exe' })),
-            h(Field, { label: t('engine.moss.repo', 'MOSS 仓库目录') }, h(TextInput, { value: form.moss?.repoDir || '', onChange: (e) => update('moss', 'repoDir', e.target.value), placeholder: '%USERPROFILE%\\moss\\MOSS-TTS-Nano' })),
-            h(Field, { label: t('engine.moss.model', 'ONNX 模型目录') }, h(TextInput, { value: form.moss?.modelDir || '', onChange: (e) => update('moss', 'modelDir', e.target.value), placeholder: '%USERPROFILE%\\moss\\models\\MOSS-TTS-Nano-100M-ONNX' })),
-            h(Field, { label: t('engine.moss.threads', 'CPU 线程') }, h(TextInput, { type: 'number', min: 1, max: 64, value: form.moss?.cpuThreads ?? 4, onChange: (e) => update('moss', 'cpuThreads', Number(e.target.value)) })),
-            h(Field, { label: t('engine.moss.frames', '最大音频帧') }, h(TextInput, { type: 'number', min: 64, max: 3000, value: form.moss?.maxNewFrames ?? 375, onChange: (e) => update('moss', 'maxNewFrames', Number(e.target.value)) })),
-            h(Field, { label: t('engine.moss.refMax', '参考音上限（秒）'), hint: '6–30；MOSS 建议 8–20 秒' }, h(TextInput, { type: 'number', min: 6, max: 30, value: form.moss?.referenceMaxSeconds ?? 20, onChange: (e) => update('moss', 'referenceMaxSeconds', Number(e.target.value)) })),
+            h(Field, { label: t('engine.moss.python', 'Python 路径') }, h(TextInput, { value: voiceEngine.moss?.pythonPath || '', onChange: (e) => updateSection('moss', 'pythonPath', e.target.value), placeholder: 'C:\\...\\envs\\moss-tts-nano\\python.exe' })),
+            h(Field, { label: t('engine.moss.repo', 'MOSS 仓库目录') }, h(TextInput, { value: voiceEngine.moss?.repoDir || '', onChange: (e) => updateSection('moss', 'repoDir', e.target.value), placeholder: 'C:\\moss\\MOSS-TTS-Nano' })),
+            h(Field, { label: t('engine.moss.model', 'ONNX 模型目录') }, h(TextInput, { value: voiceEngine.moss?.modelDir || '', onChange: (e) => updateSection('moss', 'modelDir', e.target.value), placeholder: 'C:\\moss\\models\\MOSS-TTS-Nano-100M-ONNX' })),
+            h(Field, { label: t('engine.moss.threads', 'CPU 线程') }, h(TextInput, { type: 'number', min: 1, max: 64, value: voiceEngine.moss?.cpuThreads ?? 4, onChange: (e) => updateSection('moss', 'cpuThreads', Number(e.target.value)) })),
+            h(Field, { label: t('engine.moss.frames', '最大音频帧') }, h(TextInput, { type: 'number', min: 64, max: 3000, value: voiceEngine.moss?.maxNewFrames ?? 375, onChange: (e) => updateSection('moss', 'maxNewFrames', Number(e.target.value)) })),
+            h(Field, { label: t('engine.moss.refMax', '参考音上限（秒）'), hint: '6–30；MOSS 建议 8–20 秒' }, h(TextInput, { type: 'number', min: 6, max: 30, value: voiceEngine.moss?.referenceMaxSeconds ?? 20, onChange: (e) => updateSection('moss', 'referenceMaxSeconds', Number(e.target.value)) })),
             h(Field, { label: '采样模式' }, h(
               'select',
-              { className: 'vl-input', value: form.moss?.sampleMode || 'fixed', onChange: (e) => update('moss', 'sampleMode', e.target.value) },
+              { className: 'vl-input', value: voiceEngine.moss?.sampleMode || 'fixed', onChange: (e) => updateSection('moss', 'sampleMode', e.target.value) },
               h('option', { value: 'fixed' }, 'fixed（稳定，推荐）'),
               h('option', { value: 'greedy' }, 'greedy（更快）'),
               h('option', { value: 'full' }, 'full（更多变化）'),
             )),
-          ),
-          h(
-            'div',
-            { className: 'vl-switch-grid' },
-            h(Switch, { on: form.moss?.normalizeText !== false, onChange: (v) => update('moss', 'normalizeText', v), label: t('engine.moss.normalize', '中文文本规范化'), desc: '把数字、日期、英文读法转成中文，再交给模型' }),
-            h(Switch, { on: form.moss?.prewarm !== false, onChange: (v) => update('moss', 'prewarm', v), label: t('engine.moss.prewarm', '加载 DSH 时预加载模型'), desc: '首次合成会更快，但会常驻内存' }),
-          ),
-        ),
-        h(
-          'section',
-          { className: 'vl-card' },
-          h(
-            'div',
-            { className: 'vl-card-head' },
-            h('span', { className: 'vl-card-title' }, t('engine.voxcpm.section', 'VoxCPM 常驻（本地）')),
-            h(
-              'div',
-              { className: 'vl-actions' },
-              h(Btn, { size: 'sm', icon: 'play', onClick: startVox, disabled: !!busy || voxState === 'ready' || voxState === 'busy' || voxState === 'loading' }, t('engine.voxcpm.start', '启动')),
-              h(Btn, { size: 'sm', icon: 'refresh', onClick: restartVox, disabled: !!busy }, t('engine.voxcpm.restart', '重启')),
-              h(Btn, { size: 'sm', kind: 'ghost', onClick: stopVox, disabled: !!busy || voxState === 'stopped' }, t('engine.voxcpm.stop', '停止')),
-            ),
-          ),
-          h(
-            'div',
-            { className: 'vl-status-row' },
-            h('span', { className: 'vl-engine', 'data-state': voxState }, h('i', null), `${engineLabel(ctx, 'voxcpm')} · ${stateLabel(ctx, voxState)}`),
-            voxcpm.detail ? h('span', { className: 'vl-muted vl-ellipsis', title: voxcpm.detail }, voxcpm.detail) : null,
-          ),
-          h(
-            'p',
-            { className: 'vl-help' },
-            t(
-              'engine.voxcpm.note',
-              '使用引擎设置里配置的 VoxCPM 底座、LoRA 权重和参考音，参数保持设置里的值；常驻后不再每次重新加载（首次约 35–70 秒）。',
-            ),
-          ),
-          h(
-            'div',
-            { className: 'vl-form-grid' },
-            h(Field, { label: t('engine.voxcpm.python', 'VoxCPM Python') }, h(TextInput, { value: form.voxcpm?.pythonPath || '', onChange: (e) => update('voxcpm', 'pythonPath', e.target.value), placeholder: '%USERPROFILE%\\miniconda3\\envs\\voxcpm\\python.exe' })),
-            h(Field, { label: t('engine.voxcpm.base', '底座目录') }, h(TextInput, { value: form.voxcpm?.baseModel || '', onChange: (e) => update('voxcpm', 'baseModel', e.target.value), placeholder: '%USERPROFILE%\\moss\\models\\VoxCPM2' })),
-            h(Field, { label: t('engine.voxcpm.weights', '权重目录') }, h(TextInput, { value: form.voxcpm?.weightsDir || '', onChange: (e) => update('voxcpm', 'weightsDir', e.target.value), placeholder: '%USERPROFILE%\\voice-lab-main\\weights' })),
-            h(Field, { label: t('engine.voxcpm.cfg', 'cfg_value') }, h(TextInput, { type: 'number', min: 0.1, max: 10, step: 0.1, value: form.voxcpm?.cfgValue ?? 2, onChange: (e) => update('voxcpm', 'cfgValue', Number(e.target.value)) })),
-            h(Field, { label: t('engine.voxcpm.steps', 'inference_timesteps') }, h(TextInput, { type: 'number', min: 4, max: 100, value: form.voxcpm?.steps ?? 20, onChange: (e) => update('voxcpm', 'steps', Number(e.target.value)) })),
-            h(Field, { label: t('engine.voxcpm.seed', 'seed') }, h(TextInput, { type: 'number', value: form.voxcpm?.seed ?? 1234, onChange: (e) => update('voxcpm', 'seed', Number(e.target.value)) })),
-          ),
-          h(
-            'p',
-            { className: 'vl-help' },
-            t('engine.voxcpm.quality', '改 cfg / timesteps / seed 会改变音色或稳定性；要“质量不变”，保持 2.0 / 20 / 1234。'),
           ),
         ),
         h(
@@ -2082,27 +2332,27 @@ window.__ModuleLoader__.load({
           h(
             'div',
             { className: 'vl-form-grid' },
-            h(Field, { label: t('engine.openai.baseUrl', '接口地址（/v1）') }, h(TextInput, { value: form.openai?.baseUrl || '', onChange: (e) => update('openai', 'baseUrl', e.target.value), placeholder: 'http://127.0.0.1:9880/v1' })),
-            h(Field, { label: t('engine.openai.model', '模型名') }, h(TextInput, { value: form.openai?.model || '', onChange: (e) => update('openai', 'model', e.target.value) })),
-            h(Field, { label: t('engine.openai.voice', '默认音色') }, h(TextInput, { value: form.openai?.voice || '', onChange: (e) => update('openai', 'voice', e.target.value) })),
-            h(Field, { label: t('engine.openai.key', 'API Key（留空不修改）'), hint: data.settings?.openai?.hasApiKey ? '已保存一个 Key；留空表示不修改' : '' }, h(TextInput, { type: 'password', value: form.openai?.apiKey || '', onChange: (e) => update('openai', 'apiKey', e.target.value) })),
+            h(Field, { label: t('engine.openai.baseUrl', '接口地址（/v1）') }, h(TextInput, { value: voiceEngine.openai?.baseUrl || '', onChange: (e) => updateSection('openai', 'baseUrl', e.target.value), placeholder: 'http://127.0.0.1:9880/v1' })),
+            h(Field, { label: t('engine.openai.model', '模型名') }, h(TextInput, { value: voiceEngine.openai?.model || '', onChange: (e) => updateSection('openai', 'model', e.target.value) })),
+            h(Field, { label: t('engine.openai.voice', '默认音色') }, h(TextInput, { value: voiceEngine.openai?.voice || '', onChange: (e) => updateSection('openai', 'voice', e.target.value) })),
+            h(Field, { label: t('engine.openai.key', 'API Key（留空不修改）'), hint: data.settings?.openai?.hasApiKey ? '已保存一个 Key；留空表示不修改' : '' }, h(TextInput, { type: 'password', value: voiceEngine.openai?.apiKey || '', onChange: (e) => updateSection('openai', 'apiKey', e.target.value) })),
             h(Field, { label: t('engine.openai.format', '响应格式') }, h(
               'select',
-              { className: 'vl-input', value: form.openai?.responseFormat || 'wav', onChange: (e) => update('openai', 'responseFormat', e.target.value) },
+              { className: 'vl-input', value: voiceEngine.openai?.responseFormat || 'wav', onChange: (e) => updateSection('openai', 'responseFormat', e.target.value) },
               ['wav', 'mp3', 'opus', 'flac', 'pcm'].map((v) => h('option', { key: v, value: v }, v)),
             )),
-            h(Field, { label: t('engine.httpjson.endpoint', 'HTTP JSON 接口地址') }, h(TextInput, { value: form.httpjson?.endpoint || '', onChange: (e) => update('httpjson', 'endpoint', e.target.value), placeholder: 'http://127.0.0.1:8000/tts' })),
-            h(Field, { label: t('engine.httpjson.headers', '请求头（JSON）') }, h(TextInput, { value: form.httpjson?.headers || '{}', onChange: (e) => update('httpjson', 'headers', e.target.value) })),
-            h(Field, { label: t('engine.httpjson.body', '请求体模板'), hint: '占位符：{text} {textJson} {voice} {ref} {refJson}' }, h(TextInput, { value: form.httpjson?.bodyTemplate || '', onChange: (e) => update('httpjson', 'bodyTemplate', e.target.value) })),
-            h(Field, { label: t('engine.command.template', '命令模板'), hint: '占位符：{textFile} {out} {ref} {voice} {preset} {presetDir}' }, h(TextInput, { value: form.command?.template || '', onChange: (e) => update('command', 'template', e.target.value), placeholder: 'python infer.py --text-file {textFile} --out {out} --ref {ref}' })),
-            h(Field, { label: t('engine.command.cwd', '工作目录') }, h(TextInput, { value: form.command?.cwd || '', onChange: (e) => update('command', 'cwd', e.target.value) })),
-            h(Field, { label: t('engine.command.train', '训练命令（可选）'), hint: '占位符：{presetDir} {clipsDir} {ref} {out}；点「完成训练」时执行' }, h(TextInput, { value: form.command?.trainCommand || '', onChange: (e) => update('command', 'trainCommand', e.target.value) })),
+            h(Field, { label: t('engine.httpjson.endpoint', 'HTTP JSON 接口地址') }, h(TextInput, { value: voiceEngine.httpjson?.endpoint || '', onChange: (e) => updateSection('httpjson', 'endpoint', e.target.value), placeholder: 'http://127.0.0.1:8000/tts' })),
+            h(Field, { label: t('engine.httpjson.headers', '请求头（JSON）') }, h(TextInput, { value: voiceEngine.httpjson?.headers || '{}', onChange: (e) => updateSection('httpjson', 'headers', e.target.value) })),
+            h(Field, { label: t('engine.httpjson.body', '请求体模板'), hint: '占位符：{text} {textJson} {voice} {ref} {refJson}' }, h(TextInput, { value: voiceEngine.httpjson?.bodyTemplate || '', onChange: (e) => updateSection('httpjson', 'bodyTemplate', e.target.value) })),
+            h(Field, { label: t('engine.command.template', '命令模板'), hint: '占位符：{textFile} {out} {ref} {voice} {preset} {presetDir}' }, h(TextInput, { value: voiceEngine.command?.template || '', onChange: (e) => updateSection('command', 'template', e.target.value), placeholder: 'python infer.py --text-file {textFile} --out {out} --ref {ref}' })),
+            h(Field, { label: t('engine.command.cwd', '工作目录') }, h(TextInput, { value: voiceEngine.command?.cwd || '', onChange: (e) => updateSection('command', 'cwd', e.target.value) })),
+            h(Field, { label: t('engine.command.train', '训练命令（可选）'), hint: '占位符：{presetDir} {clipsDir} {ref} {out}；点「完成训练」时执行' }, h(TextInput, { value: voiceEngine.command?.trainCommand || '', onChange: (e) => updateSection('command', 'trainCommand', e.target.value) })),
           ),
           h(
             'div',
             { className: 'vl-save-row' },
-            h(Btn, { kind: 'primary', icon: 'check', onClick: save, disabled: !!busy }, t('engine.form.save', '保存设置')),
-            dirty ? h('span', { className: 'vl-muted' }, '有未保存的修改') : h('span', { className: 'vl-muted' }, t('engine.autosave', '设置会记住；离开本页时自动保存')),
+            h(Btn, { kind: 'primary', icon: 'check', onClick: saveVoiceEngine, disabled: !!busy }, t('engine.voiceEngine.save', '保存设置')),
+            h('span', { className: 'vl-muted' }, '只影响当前声线；保存后下次合成载入'),
           ),
         ),
         h(
@@ -2138,9 +2388,13 @@ window.__ModuleLoader__.load({
     function TrainPanel({ ctx, data, busy, run, refresh, playUrl, setToast, onOpenPreset, onReaderEngineAuto, t }) {
       const train = data?.train || {}
       const models = train.models || []
-      const targetPresetId = train.targetPresetId || ''
-      const presetSettings = train.perPreset?.[targetPresetId] || {}
+      const trainPresetId = train.presetId || train.draft?.presetId || ''
+      const presetSettings = train.perPreset?.[trainPresetId] || {}
       const defaults = { ...(train.defaults || {}), ...presetSettings }
+      const trainPreset = train.preset || (data?.presets || []).find((p) => p.id === trainPresetId) || null
+      const trainablePresets = (data?.presets || []).filter((p) => p.kind !== 'builtin' && p.locked !== true)
+      const [trainChoice, setTrainChoice] = useState(trainPresetId || trainablePresets[0]?.id || '')
+      const [newVoiceName, setNewVoiceName] = useState('')
       const [modelId, setModelId] = useState(defaults.model || 'voxcpm')
       const model = models.find((m) => m.id === modelId) || models[0] || { id: 'voxcpm', name: 'VoxCPM2 + LoRA', sampleRate: 16000, lora: true, available: false }
       const [draftId, setDraftId] = useState('')
@@ -2154,9 +2408,12 @@ window.__ModuleLoader__.load({
       const [exportDir, setExportDir] = useState(defaults.exportDir || '')
       const [exportResult, setExportResult] = useState(null)
       const [exporting, setExporting] = useState(false)
+      const [column, setColumn] = useState('audio')
       const [weightsOpen, setWeightsOpen] = useState(false)
       const [weightsPath, setWeightsPath] = useState('')
+      const [weightFiles, setWeightFiles] = useState([])
       const [weightsMode, setWeightsMode] = useState('train')
+      const [weightInitPath, setWeightInitPath] = useState('')
       const [logsOpen, setLogsOpen] = useState(true)
       const [busyLocal, setBusyLocal] = useState('')
       const [error, setError] = useState('')
@@ -2167,17 +2424,18 @@ window.__ModuleLoader__.load({
       const [playingId, setPlayingId] = useState('')
       const fileRef = useRef(null)
       const txtFileRef = useRef(null)
+      const weightFileRef = useRef(null)
       const audioRef = useRef(null)
       const logRef = useRef(null)
       const saveTimerRef = useRef(null)
       const itemsRef = useRef([])
       const draftIdRef = useRef('')
       const draftRef = useRef({ id: '', items: [] })
-      const targetIdRef = useRef(targetPresetId)
+      const targetIdRef = useRef(trainPresetId)
 
       useEffect(() => {
-        targetIdRef.current = targetPresetId
-        const next = { ...(train.defaults || {}), ...(train.perPreset?.[targetPresetId] || {}) }
+        targetIdRef.current = trainPresetId
+        const next = { ...(train.defaults || {}), ...(train.perPreset?.[trainPresetId] || {}) }
         setModelId(next.model || 'voxcpm')
         setSteps(next.steps || 1000)
         setLoraR(next.loraR || 32)
@@ -2185,12 +2443,55 @@ window.__ModuleLoader__.load({
         setCheckpointSec(next.checkpointSec || 300)
         setPathMode(next.pathMode || 'original')
         setExportDir(next.exportDir || '')
-      }, [targetPresetId])
+      }, [trainPresetId])
 
       const savePresetSettings = (patch) => {
         const id = targetIdRef.current
         if (!id) return
         post('train.presetSettings', { presetId: id, settings: patch }).catch(() => {})
+      }
+      const loadRetrainWeights = async () => {
+        const input = weightInitPath.trim()
+        if (!input) {
+          setError('先填写再训练权重目录或文件路径')
+          return
+        }
+        setError('')
+        setNotice('')
+        setBusyLocal('载入再训练权重…')
+        try {
+          const res = await post('train.weights.init', {
+            presetId: trainPresetId,
+            draftId: draftIdRef.current,
+            path: input,
+          })
+          if (res.loraR) setLoraR(Number(res.loraR))
+          setNotice(`已载入再训练权重${res.loraR ? `（r=${res.loraR}）` : ''}；参考音保留，可直接开始训练。`)
+          await refresh(true)
+        } catch (e) {
+          setError(String(e?.message || e))
+        } finally {
+          setBusyLocal('')
+        }
+      }
+      const applyReferenceFromItem = async (item) => {        if (!item || !trainPresetId) return
+        setError('')
+        setBusyLocal('设置参考音…')
+        try {
+          await post('preset.setReference', {
+            presetId: trainPresetId,
+            path: item.path,
+            text: item.text || '',
+            durationSec: item.durationSec,
+          })
+          setNotice('参考音已保存到当前声线')
+          setToast?.('参考音已更新')
+          await refresh(true)
+        } catch (e) {
+          setError(String(e?.message || e))
+        } finally {
+          setBusyLocal('')
+        }
       }
       const toggleProtection = async (next) => {
         if (!next && !window.confirm('关闭智能保护后，训练内存/显存溢出时不会自动停机，可能导致系统卡死或崩溃。确定关闭？')) return
@@ -2207,17 +2508,138 @@ window.__ModuleLoader__.load({
           setBusyLocal('')
         }
       }
+      const openTrainPreset = async (presetId) => {
+        if (!presetId) return
+        setError('')
+        setBusyLocal('进入训练空间…')
+        try {
+          await post('train.openPreset', { presetId })
+          await refresh(true)
+        } catch (e) {
+          setError(String(e?.message || e))
+        } finally {
+          setBusyLocal('')
+        }
+      }
+      const createTrainPreset = async () => {
+        const name = newVoiceName.trim()
+        if (!name) {
+          setError('先填写新声线名称')
+          return
+        }
+        setError('')
+        setBusyLocal('创建声线…')
+        try {
+          const res = await post('preset.create', { name, engine: data?.settings?.engine || 'moss' })
+          if (res?.preset?.id) {
+            await post('train.openPreset', { presetId: res.preset.id })
+            setNewVoiceName('')
+            await refresh(true)
+          }
+        } catch (e) {
+          setError(String(e?.message || e))
+        } finally {
+          setBusyLocal('')
+        }
+      }
+      const changeTrainMode = async (mode) => {
+        if (mode === trainMode || !trainPresetId) return
+        setError('')
+        setBusyLocal('切换训练模式…')
+        try {
+          await post('train.mode', { presetId: trainPresetId, mode })
+          await refresh(true)
+        } catch (e) {
+          setError(String(e?.message || e))
+        } finally {
+          setBusyLocal('')
+        }
+      }
 
       const session = train.session || null
       const sessions = train.sessions || []
-      const targetPreset = train.targetPreset || null
-      const currentPresetId = data?.settings?.ui?.selectedPresetId || data?.activePresetId || ''
-      const currentPreset = (data?.presets || []).find((p) => p.id === currentPresetId) || null
+      const currentPresetId = trainPresetId || data?.settings?.ui?.selectedPresetId || data?.activePresetId || ''
+      const currentPreset = trainPreset || (data?.presets || []).find((p) => p.id === currentPresetId) || null
       const protectionInfo = train.protection || {}
       const protectionEnabled = protectionInfo.enabled !== false
       const protectionSnapshot = protectionInfo.snapshot || null
       const protectionRam = protectionSnapshot?.ram || null
       const protectionVram = protectionSnapshot?.vram || null
+      const trainMode = train.draft?.mode === 'weights' ? 'weights' : 'multi'
+      const trainSave = (data?.saves || []).find((s) => s.presetId === trainPresetId) || null
+      useEffect(() => {
+        if (column !== 'use') setColumn(trainMode === 'weights' ? 'weights' : 'audio')
+      }, [trainMode])
+      const changeColumn = async (next) => {
+        setColumn(next)
+        if (next === 'use') return
+        const mode = next === 'weights' ? 'weights' : 'multi'
+        if (mode !== trainMode) await changeTrainMode(mode)
+      }
+      const uploadWeightFiles = async (files) => {
+        const list = Array.from(files || []).filter((f) => /\.(safetensors|json|pt|pth|bin|zip)$/i.test(f.name || ''))
+        if (!list.length) {
+          setError('请选择 safetensors / json / pt / pth / bin / zip 权重文件')
+          return
+        }
+        if (!trainSave) {
+          setError('当前声线还没有 saves 存档，请先重新选择一次声线')
+          return
+        }
+        setError('')
+        setNotice('')
+        setBusyLocal('上传权重…')
+        try {
+          const uploaded = []
+          for (const file of list) {
+            const r = await fetch(`${API}/train/weights?presetId=${encodeURIComponent(trainPresetId)}`, {
+              method: 'POST',
+              headers: { 'content-type': 'application/octet-stream', 'x-file-name': file.name },
+              body: file,
+            })
+            const json = await r.json().catch(() => ({ ok: false, error: `HTTP ${r.status}` }))
+            if (!r.ok || json.ok === false) throw new Error(json.error || `HTTP ${r.status}`)
+            uploaded.push(json)
+          }
+          setWeightFiles((cur) => [...uploaded, ...cur])
+          setWeightsPath(uploaded[uploaded.length - 1]?.path || '')
+          setNotice(`已上传 ${uploaded.length} 个权重文件到当前声线的 train/weights。`)
+          setToast?.('权重文件已上传')
+        } catch (e) {
+          setError(String(e?.message || e))
+        } finally {
+          setBusyLocal('')
+        }
+      }
+      const useUploadedWeight = async (path) => {
+        if (!path) {
+          setError('先上传权重文件，或填写权重路径')
+          return
+        }
+        if (!trainPresetId) {
+          setError('当前没有选中的声线')
+          return
+        }
+        setError('')
+        setNotice('')
+        setBusyLocal('载入权重…')
+        try {
+          const res = await post('preset.loadWeights', { presetId: trainPresetId, path })
+          setNotice(`权重已载入当前声线${res.loaded?.r ? `（r=${res.loaded.r}）` : ''}，可以直接使用。`)
+          setToast?.('权重已载入当前声线')
+          onReaderEngineAuto?.(trainPresetId)
+          onOpenPreset?.(trainPresetId)
+          await refresh(true)
+        } catch (e) {
+          setError(String(e?.message || e))
+        } finally {
+          setBusyLocal('')
+        }
+      }
+      const openWeightsFolder = () => {
+        if (!trainSave) return
+        post('saves.open', { id: trainSave.id, sub: 'train/weights' }).catch((e) => setError(String(e?.message || e)))
+      }
       const activeStatus = session?.status || ''
       const isRunning = ['starting', 'training', 'pausing', 'stopping'].includes(activeStatus)
       const canResume = ['paused', 'interrupted', 'failed'].includes(activeStatus)
@@ -2294,7 +2716,8 @@ window.__ModuleLoader__.load({
         audio.play().then(() => setPlayingId(item.id)).catch(() => setPlayingId(''))
       }
       const uploadFiles = async (files) => {
-        const list = Array.from(files || []).filter((f) => /\.(wav|mp3|m4a|aac|ogg|opus|flac|webm)$/i.test(f.name || ''))
+        let list = Array.from(files || []).filter((f) => /\.(wav|mp3|m4a|aac|ogg|opus|flac|webm)$/i.test(f.name || ''))
+        if (trainMode === 'weights') list = list.slice(0, 1)
         if (!list.length) {
           setError('请选择 wav / mp3 / m4a / flac 等音频文件')
           return
@@ -2306,14 +2729,25 @@ window.__ModuleLoader__.load({
         }
         setError('')
         setBusyLocal('上传中…')
-        let count = itemsRef.current.length
         try {
+          if (trainMode === 'weights' && itemsRef.current.length) {
+            await post('train.draft.removeMany', {
+              draftId: id,
+              presetId: trainPresetId,
+              itemIds: itemsRef.current.map((item) => item.id),
+            })
+            itemsRef.current = []
+            setItems([])
+            setSelectedIds([])
+            setJsonlLines([])
+          }
+          let count = itemsRef.current.length
           for (const file of list) {
             if (count >= 100) {
               setError('最多 100 个音频文件')
               break
             }
-            const query = `draftId=${encodeURIComponent(id)}&sampleRate=${encodeURIComponent(model.sampleRate || 16000)}&name=${encodeURIComponent(file.name)}`
+            const query = `draftId=${encodeURIComponent(id)}&presetId=${encodeURIComponent(trainPresetId)}&sampleRate=${encodeURIComponent(model.sampleRate || 16000)}&name=${encodeURIComponent(file.name)}`
             const r = await fetch(`${API}/train/audio?${query}`, {
               method: 'POST',
               headers: { 'content-type': 'application/octet-stream', 'x-file-name': file.name },
@@ -2517,6 +2951,7 @@ window.__ModuleLoader__.load({
         try {
           const res = await post('train.export', {
             draftId: draftIdRef.current,
+            presetId: trainPresetId,
             sessionId: session?.id,
             dir: exportDir,
             pathMode,
@@ -2579,7 +3014,7 @@ window.__ModuleLoader__.load({
         }
         setBusyLocal('导入训练权重…')
         try {
-          const res = await post('train.importWeights', { draftId: draftIdRef.current, path: input })
+          const res = await post('train.importWeights', { draftId: draftIdRef.current, presetId: trainPresetId, path: input })
           itemsRef.current = []
           setItems([])
           setSelectedIds([])
@@ -2637,6 +3072,7 @@ window.__ModuleLoader__.load({
           })
           const res = await post('train.start', {
             draftId: draftIdRef.current,
+            presetId: trainPresetId,
             model: model.id,
             steps,
             loraR,
@@ -2725,21 +3161,17 @@ window.__ModuleLoader__.load({
           setBusyLocal('')
         }
       }
-      const createVoiceFromCheckpoint = async (checkpoint) => {
-        const fallbackName = `${session?.name || '训练声线'} step ${checkpoint.step || 0}`
-        const name = window.prompt('加入声线库的名称', fallbackName)
-        if (!name) return
-        setBusyLocal('创建声线…')
+      const useTrainedVoice = async (checkpoint) => {
+        setBusyLocal('切换声线…')
         setError('')
         try {
           const res = await post('train.createPreset', {
             sessionId: session?.id,
             checkpointId: checkpoint.id,
-            name,
           })
-          setToast?.(`已加入声线库：${res.preset?.name || name}`)
-          onOpenPreset?.(res.preset?.id)
+          setToast?.(`已切换到训练声线：${res.preset?.name || ''}`)
           await refresh(true)
+          onOpenPreset?.(res.preset?.id)
         } catch (e) {
           setError(String(e?.message || e))
         } finally {
@@ -2826,30 +3258,78 @@ window.__ModuleLoader__.load({
       const statusTone =
         activeStatus === 'completed' ? 'ok' : activeStatus === 'failed' ? 'error' : activeStatus === 'paused' || activeStatus === 'interrupted' ? 'warn' : 'brand'
 
+      if (!trainPreset) {
+        return h(
+          'div',
+          { className: 'vl-train-page' },
+          h(
+            'section',
+            { className: 'vl-card' },
+            h('div', { className: 'vl-card-title' }, '选择训练声线'),
+            h('p', { className: 'vl-help' }, '从非 Studio 入口进入训练时，先选择一个已有声线，或创建一个新声线。每个声线的训练数据、权重和版本独立保存。'),
+            h(
+              'div',
+              { className: 'vl-form-grid' },
+              h(
+                Field,
+                { label: '已有声线' },
+                h(
+                  'select',
+                  { className: 'vl-input', value: trainChoice, onChange: (e) => setTrainChoice(e.target.value) },
+                  trainablePresets.length
+                    ? trainablePresets.map((p) => h('option', { key: p.id, value: p.id }, p.name))
+                    : h('option', { value: '' }, '还没有可训练声线'),
+                ),
+              ),
+            ),
+            h(
+              'div',
+              { className: 'vl-toolbar' },
+              h(Btn, { kind: 'primary', icon: 'mic', onClick: () => openTrainPreset(trainChoice), disabled: !!busyLocal || !trainChoice }, '进入训练'),
+            ),
+            h('div', { className: 'vl-form-grid' }, h(Field, { label: '创建新声线名称' }, h(TextInput, { value: newVoiceName, onChange: (e) => setNewVoiceName(e.target.value), placeholder: '例如：我的新声线' }))),
+            h(
+              'div',
+              { className: 'vl-toolbar' },
+              h(Btn, { icon: 'plus', onClick: createTrainPreset, disabled: !!busyLocal || !newVoiceName.trim() }, '创建属于自己的声线'),
+            ),
+            error ? h('div', { className: 'vl-error-inline' }, error) : null,
+            notice ? h('div', { className: 'vl-help' }, notice) : null,
+          ),
+        )
+      }
+
       return h(
         'div',
         { className: 'vl-train-page' },
-        targetPreset
-          ? h(
-              'section',
-              { className: 'vl-card vl-train-target' },
-              h(Icon, { name: 'lock', size: 16 }),
-              h(
-                'div',
-                { className: 'vl-train-target-body' },
-                h('div', { className: 'vl-label' }, t('train.target', '训练目标已锁定：{name}', { name: targetPreset.name })),
-                h(
-                  'div',
-                  { className: 'vl-muted' },
-                  t(
-                    'train.target.hint',
-                    '后续训练检查点会自动导入这条声线，并切换为 VoxCPM 命令引擎；训练期间不能修改/删除该声线。',
-                  ),
-                ),
-              ),
-              h(Btn, { size: 'sm', icon: 'lock', onClick: unbindTarget, disabled: !!busyLocal || isRunning }, t('train.target.unbind', '解除锁定')),
-            )
-          : null,
+        h(
+          'section',
+          { className: 'vl-card vl-train-preset' },
+          h(Icon, { name: 'mic', size: 16 }),
+          h(
+            'div',
+            { className: 'vl-train-target-body' },
+            h('div', { className: 'vl-label' }, `当前训练声线：${trainPreset.name}`),
+            h('div', { className: 'vl-muted' }, '这个训练空间的音频、权重和版本只属于当前声线。'),
+          ),
+          h(
+            'select',
+            {
+              className: 'vl-input vl-input-sm',
+              value: trainPresetId,
+              onChange: (e) => openTrainPreset(e.target.value),
+              disabled: isRunning,
+            },
+            trainablePresets.map((p) => h('option', { key: p.id, value: p.id }, p.name)),
+          ),
+        ),
+        h(
+          'div',
+          { className: 'vl-toolbar vl-train-columns' },
+          h(Btn, { kind: column === 'audio' ? 'primary' : 'ghost', icon: 'mic', onClick: () => changeColumn('audio'), disabled: isRunning }, '音频训练'),
+          h(Btn, { kind: column === 'weights' ? 'primary' : 'ghost', icon: 'upload', onClick: () => changeColumn('weights'), disabled: isRunning }, '权重训练'),
+          h(Btn, { kind: column === 'use' ? 'primary' : 'ghost', icon: 'check', onClick: () => changeColumn('use'), disabled: isRunning }, '权重使用'),
+        ),
         h(
           'section',
           { className: 'vl-card vl-protect-card' },
@@ -2896,13 +3376,13 @@ window.__ModuleLoader__.load({
             ? h('div', { className: 'vl-protect-last' }, `最近触发：${protectionInfo.lastEvent.message}`)
             : null,
         ),
-        h(
+        column === 'use' ? null : h(
           'section',
           { className: 'vl-card' },
           h(
             'div',
             { className: 'vl-card-head' },
-            h('span', { className: 'vl-card-title' }, t('train.title', '多音频训练')),
+            h('span', { className: 'vl-card-title' }, column === 'weights' ? '权重训练' : t('train.title', '多音频训练')),
             h('span', { className: 'vl-chip', 'data-tone': model.available ? 'ok' : 'warn' }, model.available ? t('train.backendOk', '后端可用') : t('train.backendBad', '后端不可用')),
           ),
           h(
@@ -2976,7 +3456,62 @@ window.__ModuleLoader__.load({
               )
             : null,
         ),
-        h(
+        column === 'use'
+          ? h(
+              'section',
+              { className: 'vl-card vl-write-card' },
+              h(
+                'div',
+                { className: 'vl-card-head' },
+                h('span', { className: 'vl-card-title' }, '权重使用'),
+                h(
+                  'div',
+                  { className: 'vl-actions' },
+                  h(Btn, { size: 'sm', icon: 'folder', onClick: openWeightsFolder, disabled: !trainSave }, '打开文件夹'),
+                ),
+              ),
+              h('p', { className: 'vl-help' }, '把训练得到的 lora_weights.safetensors（可连同 lora_config.json）上传到当前声线的 train/weights，再点「使用权重」载入。上传的是副本，不会改动原文件。'),
+              h('input', {
+                ref: weightFileRef,
+                type: 'file',
+                multiple: true,
+                accept: '.safetensors,.json,.pt,.pth,.bin,.zip',
+                style: { display: 'none' },
+                onChange: (e) => {
+                  uploadWeightFiles(e.target.files)
+                  e.target.value = ''
+                },
+              }),
+              h(
+                'div',
+                { className: 'vl-toolbar' },
+                h(Btn, { kind: 'primary', icon: 'upload', onClick: () => weightFileRef.current?.click(), disabled: !!busyLocal || isRunning }, '上传权重文件'),
+                h(TextInput, {
+                  className: 'vl-input vl-input-sm',
+                  value: weightsPath,
+                  onChange: (e) => setWeightsPath(e.target.value),
+                  placeholder: '也可以直接填写权重目录 / 文件路径',
+                }),
+                h(Btn, { kind: 'primary', icon: 'check', onClick: () => useUploadedWeight(weightsPath.trim()), disabled: !!busyLocal || isRunning || !weightsPath.trim() }, '使用权重'),
+              ),
+              weightFiles.length
+                ? h(
+                    'div',
+                    { className: 'vl-weight-files' },
+                    weightFiles.map((file) =>
+                      h(
+                        'div',
+                        { key: file.path, className: 'vl-weight-file' },
+                        h(Icon, { name: 'upload', size: 13 }),
+                        h('span', { className: 'vl-weight-file-name', title: file.path }, file.name),
+                        h(Btn, { size: 'sm', kind: 'ghost', onClick: () => setWeightsPath(file.path) }, '选中'),
+                      ),
+                    ),
+                  )
+                : h('div', { className: 'vl-write-empty' }, '还没有上传权重文件。'),
+              !trainSave ? h('p', { className: 'vl-help vl-train-warn' }, '当前声线还没有 saves 存档；先在 Studio 选中声线，或刷新后重试。') : null,
+            )
+          : h(
           'section',
           { className: 'vl-card vl-write-card' },
           h(
@@ -2997,7 +3532,7 @@ window.__ModuleLoader__.load({
                   e.target.value = ''
                 },
               }),
-              h(Btn, { size: 'sm', icon: 'plus', onClick: () => fileRef.current?.click(), disabled: !!busyLocal || isRunning }, t('train.upload', '批量上传音频')),
+              h(Btn, { size: 'sm', icon: 'plus', onClick: () => fileRef.current?.click(), disabled: !!busyLocal || isRunning }, trainMode === 'weights' ? '上传参考音' : t('train.upload', '批量上传音频')),
               h('input', {
                 ref: txtFileRef,
                 type: 'file',
@@ -3016,9 +3551,67 @@ window.__ModuleLoader__.load({
               h('span', { className: 'vl-muted' }, `${items.length}/100`),
             ),
           ),
-          h(
-            'div',
-            { className: 'vl-write-table' },
+          trainMode === 'weights'
+            ? h(
+                'div',
+                { className: 'vl-weight-panel' },
+                h('div', { className: 'vl-card-title' }, '权重训练参考音'),
+                h(
+                  'p',
+                  { className: 'vl-help' },
+                  '权重训练与多音频训练使用独立草稿；这里只上传 1 条参考音，它只属于当前声线，并用于权重合成。',
+                ),
+                h(
+                  'div',
+                  { className: 'vl-toolbar' },
+                  h(
+                    Btn,
+                    {
+                      kind: 'primary',
+                      icon: 'plus',
+                      onClick: () => fileRef.current?.click(),
+                      disabled: !!busyLocal || isRunning,
+                    },
+                    '上传参考音',
+                  ),
+                ),
+                items[0]
+                  ? h(
+                      'div',
+                      { className: 'vl-weight-item' },
+                      h('div', { className: 'vl-label' }, `参考音：${items[0].name}`),
+                      h('audio', { controls: true, preload: 'none', src: items[0].url }),
+                      h('textarea', {
+                        className: 'vl-input',
+                        rows: 2,
+                        maxLength: 2000,
+                        value: items[0].text || '',
+                        placeholder: '输入这条参考音对应的台词…',
+                        onChange: (e) => changeText(items[0].id, e.target.value),
+                        disabled: isRunning,
+                      }),
+                      h(
+                        Btn,
+                        { icon: 'check', onClick: () => applyReferenceFromItem(items[0]), disabled: !!busyLocal || isRunning || !items[0].text?.trim() },
+                        '设为参考音',
+                      ),
+                    )
+                  : h('div', { className: 'vl-write-empty' }, '还没有参考音。点上方「上传参考音」选择 1 条音频。'),
+                h(
+                  'div',
+                  { className: 'vl-toolbar' },
+                  h(TextInput, {
+                    className: 'vl-input vl-input-sm',
+                    value: weightInitPath,
+                    onChange: (e) => setWeightInitPath(e.target.value),
+                    placeholder: '再训练权重目录 / lora_weights.safetensors',
+                  }),
+                  h(Btn, { icon: 'upload', onClick: loadRetrainWeights, disabled: !!busyLocal || isRunning }, '载入用于再训练'),
+                ),
+              )
+            : h(
+                'div',
+                { className: 'vl-write-table' },
             h(
               'div',
               { className: 'vl-write-head' },
@@ -3117,7 +3710,8 @@ window.__ModuleLoader__.load({
                 )
               : h('div', { className: 'vl-write-empty' }, t('train.empty', '还没有音频。点右上角「批量上传音频」按顺序上传。')),
           ),
-          h(
+          trainMode === 'multi'
+            ? h(
             'div',
             { className: 'vl-toolbar vl-train-select-actions' },
             h(Btn, { icon: 'check', onClick: toggleAll, disabled: !!busyLocal || isRunning || !items.length }, allSelected ? t('train.unselectAll', '取消全选') : t('train.selectAll', '全选')),
@@ -3132,7 +3726,8 @@ window.__ModuleLoader__.load({
               t('train.removeAll', '全选删除'),
             ),
             h('span', { className: 'vl-muted vl-train-order-hint' }, t('train.orderHint', '↑/↓ 调整顺序')),
-          ),
+          )
+            : null,
           h(
             'p',
             { className: 'vl-train-hint' },
@@ -3143,7 +3738,7 @@ window.__ModuleLoader__.load({
             { className: 'vl-help' },
             t('train.hint2', '单段建议 3–15 秒；VoxCPM2 2B 在 8GB 显存上可能不足，建议 16GB+ 显存或云端训练。'),
           ),
-          h(
+          column === 'use' ? null : h(
             'div',
             { className: 'vl-toolbar vl-train-actions' },
             h(Btn, { kind: 'primary', icon: 'play', onClick: startTraining, disabled: !!busyLocal || isRunning || !model.available, title: !items.length ? '先上传音频并填写台词' : '' }, busyLocal === '启动训练…' ? t('train.starting', '启动中…') : t('train.start', '开始训练')),
@@ -3160,7 +3755,7 @@ window.__ModuleLoader__.load({
                 h('pre', null, jsonlLines.join('\n')),
               )
             : null,
-          h(
+          column === 'use' ? null : h(
             'div',
             { className: 'vl-train-export' },
             h('div', { className: 'vl-card-title' }, t('train.export', '导出训练包')),
@@ -3173,7 +3768,7 @@ window.__ModuleLoader__.load({
                 h(TextInput, {
                   value: exportDir,
                   onChange: (e) => { setExportDir(e.target.value); savePresetSettings({ exportDir: e.target.value }) },
-                  placeholder: 'D:\\voice-data\\export',
+                  placeholder: 'D:\\voice-lab-exports',
                 }),
               ),
             ),
@@ -3182,29 +3777,8 @@ window.__ModuleLoader__.load({
               { className: 'vl-toolbar' },
               h(
                 Btn,
-                { icon: 'download', onClick: exportTraining, disabled: exporting || !items.length },
+                { kind: 'primary', icon: 'download', onClick: exportTraining, disabled: exporting || !items.length },
                 exporting ? t('train.exporting', '导出中…') : t('train.exportNow', '导出训练包'),
-              ),
-              h(
-                Btn,
-                { icon: 'upload', onClick: useWeightsTraining, disabled: !!busyLocal || isRunning },
-                t('train.useWeights', '使用权重训练'),
-              ),
-              h(
-                Btn,
-                { icon: 'upload', onClick: useWeightsDirect, disabled: !!busyLocal || isRunning },
-                t('train.useWeightsDirect', '使用权重'),
-              ),
-              h(
-                Btn,
-                {
-                  kind: 'primary',
-                  icon: 'play',
-                  onClick: startTraining,
-                  disabled: !!busyLocal || isRunning || !model.available,
-                  title: !items.length ? '先上传音频并填写台词' : '',
-                },
-                t('train.start', '开始训练'),
               ),
               h('span', { className: 'vl-muted' }, t('train.exportHint', '与实测可用包同结构：audio/N.wav + train.jsonl + README_AutoDL.txt')),
             ),
@@ -3236,13 +3810,13 @@ window.__ModuleLoader__.load({
                   h(TextInput, {
                     value: weightsPath,
                     onChange: (e) => setWeightsPath(e.target.value),
-                    placeholder: 'D:\\voice-data\\weights',
+                    placeholder: '例如 D:\\\\voices\\\\my-voice',
                     autoFocus: true,
                   }),
                   h(
                     'div',
                     { className: 'vl-toolbar' },
-                    h(Btn, { type: 'submit', icon: 'upload', disabled: !!busyLocal || isRunning }, busyLocal || (weightsMode === 'use' ? '载入并直接使用' : '导入并清空')),
+                    h(Btn, { type: 'submit', icon: 'upload', disabled: !!busyLocal || isRunning }, busyLocal || (weightsMode === 'use' ? '载入并直接使用' : '导入')),
                     h(
                       Btn,
                       {
@@ -3277,7 +3851,9 @@ window.__ModuleLoader__.load({
           error ? h('div', { className: 'vl-error-inline' }, error) : null,
           notice ? h('div', { className: 'vl-help' }, notice) : null,
         ),
-        session
+        column === 'use'
+          ? null
+          : session
           ? h(
               'section',
               { className: 'vl-card' },
@@ -3307,6 +3883,7 @@ window.__ModuleLoader__.load({
                 h(Btn, { icon: 'download', onClick: downloadLog, disabled: !session.logAvailable }, t('train.downloadLog', '下载日志')),
                 h(Btn, { icon: 'trash', onClick: deleteLog, disabled: !session.logAvailable || !!busyLocal }, t('train.deleteLog', '删除日志')),
                 h(Btn, { icon: 'open', onClick: openLog, disabled: !session.logAvailable || !!busyLocal }, t('train.openLog', '打开日志')),
+                session.crashLog ? h(Btn, { icon: 'open', onClick: () => post('train.log.open', { sessionId: session.id, crash: true }).catch((e) => setError(String(e?.message || e))) }, '崩溃日志') : null,
                 h(
                   Btn,
                   { kind: 'ghost', icon: logsOpen ? 'close' : 'play', onClick: () => setLogsOpen((value) => !value) },
@@ -3321,7 +3898,9 @@ window.__ModuleLoader__.load({
                 : null,
             )
           : null,
-        session
+        column === 'use'
+          ? null
+          : session
           ? h(
               'section',
               { className: 'vl-card' },
@@ -3347,7 +3926,7 @@ window.__ModuleLoader__.load({
                         { key: checkpoint.id, className: 'vl-train-version' },
                         h('span', { className: 'vl-chip', 'data-tone': checkpoint.kind === 'step' ? 'brand' : 'ok' }, checkpoint.kind === 'step' ? `step ${checkpoint.step}` : `提取 ${checkpoint.step}`),
                         h('span', { className: 'vl-train-version-meta' }, `${new Date(checkpoint.createdAt).toLocaleString()} · ${(Number(checkpoint.size || 0) / 1048576).toFixed(1)} MB`),
-                        h(Btn, { size: 'sm', icon: 'plus', onClick: () => createVoiceFromCheckpoint(checkpoint), disabled: !!busyLocal }, t('train.addToLibrary', '加入声线库')),
+                        h(Btn, { size: 'sm', kind: 'primary', icon: 'check', onClick: () => useTrainedVoice(checkpoint), disabled: !!busyLocal }, t('train.useTrainedVoice', '使用此训练声线')),
                         h(Btn, { size: 'sm', icon: 'upload', onClick: () => loadCheckpointToPreset(checkpoint), disabled: !!busyLocal }, t('train.loadWeights', '载入权重')),
                         h(Btn, { size: 'sm', icon: 'play', onClick: () => previewCheckpoint(checkpoint), disabled: !!busyLocal }, t('train.preview', '试听')),
                         h(Btn, { size: 'sm', kind: 'ghost', icon: 'trash', onClick: () => deleteCheckpoint(checkpoint), disabled: !!busyLocal }, t('delete', '删除')),
@@ -3363,6 +3942,147 @@ window.__ModuleLoader__.load({
     }
 
     // ── 配音历史 ────────────────────────────────────────────────────────────
+    function SettingPanel({ ctx, data, busy, run, refresh, localAutoRead, toggleAutoRead, localAutoPlay, toggleAutoPlay, saveSetting, t }) {
+      const [checking, setChecking] = useState(false)
+      const [update, setUpdate] = useState(null)
+      const open = (action, label) => run(label, () => post(action), t('toast.saved', '已打开'))
+      const checkUpdate = () =>
+        run(
+          '检查更新',
+          async () => {
+            setChecking(true)
+            try {
+              const res = await post('update.check')
+              setUpdate(res)
+              return res
+            } finally {
+              setChecking(false)
+            }
+          },
+          '',
+        )
+      const douyinPresets = (data.presets || []).filter((p) => p.status === 'ready')
+      return h(
+        'div',
+        { className: 'vl-engine-page' },
+        h(
+          'section',
+          { className: 'vl-card' },
+          h('div', { className: 'vl-card-head' }, h('span', { className: 'vl-card-title' }, t('setting.engine', '引擎设置'))),
+          h(
+            'div',
+            { className: 'vl-kv' },
+            h('span', null, t('setting.defaultEngine', '默认引擎')),
+            h('code', null, engineLabel(ctx, data.settings?.engine || 'moss')),
+          ),
+          h(Switch, {
+            on: data.settings?.moss?.normalizeText !== false,
+            onChange: (v) => saveSetting({ moss: { ...(data.settings?.moss || {}), normalizeText: v } }, t('toast.saved', '已保存')),
+            label: t('engine.moss.normalize', '中文文本规范化'),
+            desc: '把数字、日期、英文读法转成中文，再交给模型',
+          }),
+          h(Switch, {
+            on: data.settings?.moss?.prewarm !== false,
+            onChange: (v) => saveSetting({ moss: { ...(data.settings?.moss || {}), prewarm: v } }, t('toast.saved', '已保存')),
+            label: t('engine.moss.prewarm', '加载 DSH 时预加载模型'),
+            desc: '首次合成会更快，但会常驻内存',
+          }),
+          h('p', { className: 'vl-help' }, t('setting.engine.hint', '更细的引擎参数在顶部「引擎设置」页签里配置；每条声线也可以在引擎页绑定自己的权重和参数。')),
+        ),
+        h(
+          'section',
+          { className: 'vl-card' },
+          h('div', { className: 'vl-card-head' }, h('span', { className: 'vl-card-title' }, t('setting.realtime', '实时配音'))),
+          h(Switch, {
+            on: data.settings?.autoSpeakDouyin !== false,
+            onChange: (v) => saveSetting({ autoSpeakDouyin: v }, t('toast.saved', '已保存')),
+            label: t('history.autoDouyin', '自动为抖音回复配音'),
+            desc: 'dye_reply / dye_comment / dye_chat_send 成功后自动合成（每条回复一次）',
+          }),
+          h(
+            Field,
+            { label: t('history.douyinPreset', '抖音回复使用声线') },
+            h(
+              'select',
+              {
+                className: 'vl-input',
+                value: data.settings?.douyinPresetId || '',
+                onChange: (e) => saveSetting({ douyinPresetId: e.target.value }, t('toast.saved', '已保存')),
+              },
+              h('option', { value: '' }, '跟随当前声线'),
+              douyinPresets.map((p) => h('option', { key: p.id, value: p.id }, p.name)),
+            ),
+          ),
+          h(Switch, { on: localAutoRead, onChange: toggleAutoRead, label: t('history.autoRead', '自动朗读助手回复'), desc: '助手消息完成后自动朗读' }),
+          h(Switch, { on: localAutoPlay, onChange: toggleAutoPlay, label: t('history.autoPlay', '自动播放新配音'), desc: '训练台/抖音产生新音频时自动播放' }),
+          h(
+            Field,
+            { label: t('history.maxChars', '自动朗读最大字数') },
+            h(TextInput, {
+              type: 'number',
+              min: 20,
+              max: 2000,
+              defaultValue: data.settings?.maxSpeakChars ?? 160,
+              onBlur: (e) => saveSetting({ maxSpeakChars: Number(e.target.value) }, t('toast.saved', '已保存')),
+            }),
+          ),
+        ),
+        h(
+          'section',
+          { className: 'vl-card' },
+          h('div', { className: 'vl-card-head' }, h('span', { className: 'vl-card-title' }, t('setting.storage', '存档与历史'))),
+          h(
+            'div',
+            { className: 'vl-kv' },
+            h('span', null, t('setting.savesRoot', '声线存档')),
+            h('code', { title: data.savesRoot || '' }, data.savesRoot || '—'),
+          ),
+          h(
+            'div',
+            { className: 'vl-actions' },
+            h(Btn, { icon: 'folder', onClick: () => open('saves.openRoot', '打开存档'), disabled: !!busy }, t('setting.openSaves', '打开存档文件夹')),
+            h(Btn, { icon: 'folder', onClick: () => open('saves.openHistory', '打开历史'), disabled: !!busy }, t('setting.openHistory', '打开历史文件夹')),
+            h(Btn, { icon: 'folder', onClick: () => open('saves.openSetting', '打开设置'), disabled: !!busy }, t('setting.openSetting', '打开设置文件夹')),
+          ),
+          h(
+            Field,
+            { label: t('setting.keep', '历史保留数量'), hint: '0 = 不保留，数值越大占用越多' },
+            h(
+              'select',
+              {
+                className: 'vl-input',
+                value: String(data.settings?.outboxLimit ?? 200),
+                onChange: (e) => saveSetting({ outboxLimit: Number(e.target.value) }, t('toast.saved', '已保存')),
+              },
+              [0, 20, 50, 100, 200, 500, 1000, 100000].map((n) => h('option', { key: n, value: String(n) }, n === 0 ? '不保留' : n >= 100000 ? '全部保留' : `${n} 条`)),
+            ),
+          ),
+        ),
+        h(
+          'section',
+          { className: 'vl-card' },
+          h('div', { className: 'vl-card-head' }, h('span', { className: 'vl-card-title' }, t('setting.update', '检查更新'))),
+          h(
+            'div',
+            { className: 'vl-actions' },
+            h(Btn, { icon: 'refresh', onClick: checkUpdate, disabled: !!busy || checking }, checking ? '检查中…' : '检查 GitHub 新版本'),
+          ),
+          update
+            ? h(
+                'p',
+                { className: 'vl-help' },
+                update.ok === false
+                  ? `检查失败：${update.error || '未知错误'}`
+                  : update.hasUpdate
+                    ? `发现新版本 ${update.latest || ''}（当前 ${update.current || ''}）`
+                    : `已是最新版本（当前 ${update.current || ''}）`,
+              )
+            : null,
+        ),
+        h(Btn, { kind: 'ghost', icon: 'refresh', onClick: () => refresh(), disabled: !!busy }, t('refresh', '刷新')),
+      )
+    }
+
     function HistoryPanel({ ctx, data, busy, run, refresh, localAutoRead, toggleAutoRead, localAutoPlay, toggleAutoPlay, saveSetting, playUrl, t }) {
       const items = data.outbox || []
       const douyinPresets = (data.presets || []).filter((p) => p.status === 'ready')
@@ -3382,72 +4102,6 @@ window.__ModuleLoader__.load({
       return h(
         'div',
         { className: 'vl-engine-page' },
-        h(
-          'section',
-          { className: 'vl-card' },
-          h('div', { className: 'vl-card-head' }, h('span', { className: 'vl-card-title' }, '实时配音')),
-          h(Switch, {
-            on: data.settings?.autoSpeakDouyin !== false,
-            onChange: (v) => saveSetting({ autoSpeakDouyin: v }, t('toast.saved', '已保存')),
-            label: t('history.autoDouyin', '自动为抖音回复配音'),
-            desc: '同一 Host 内 dye_reply / dye_comment / dye_chat_send 成功后自动合成（每条回复一次）',
-          }),
-          h(
-            Field,
-            { label: t('history.douyinPreset', '抖音回复使用声线') },
-            h(
-              'select',
-              {
-                className: 'vl-input',
-                value: data.settings?.douyinPresetId || '',
-                onChange: (e) => saveSetting({ douyinPresetId: e.target.value }, t('toast.saved', '已保存')),
-              },
-              h('option', { value: '' }, '跟随当前声线'),
-              douyinPresets.map((p) => h('option', { key: p.id, value: p.id }, p.name)),
-            ),
-          ),
-          h(Switch, { on: localAutoRead, onChange: toggleAutoRead, label: t('history.autoRead', '自动朗读助手回复'), desc: '助手消息完成后自动点击“朗读”（浏览器需要一次用户交互才能发声）' }),
-          fairyAutoVoiceOn() && localAutoRead
-            ? h(
-                'div',
-                { className: 'vl-conflict' },
-                h(Icon, { name: 'speaker', size: 15 }),
-                h(
-                  'div',
-                  { className: 'vl-conflict-body' },
-                  h('div', { className: 'vl-label' }, t('conflict.title', '检测到两个朗读插件同时开启')),
-                  h(
-                    'div',
-                    { className: 'vl-muted' },
-                    t(
-                      'conflict.body',
-                      'Fairy（dsh-fairy-zzz）的「自动朗读回复」也开着，所以同一条回复会被两套声线各念一遍。本插件已经让出自动朗读，避免双声；想让本插件接管，请到 Fairy 设置里关闭「自动朗读回复」。',
-                    ),
-                  ),
-                ),
-                h(
-                  'div',
-                  { className: 'vl-conflict-actions' },
-                  h(Btn, { size: 'sm', kind: 'primary', onClick: takeOverFromFairy }, t('conflict.takeover', '让声线工坊接管')),
-                  h(Btn, { size: 'sm', onClick: () => toggleAutoRead(false) }, t('conflict.turnOff', '关闭本插件自动朗读')),
-                ),
-              )
-            : null,
-          h(Switch, { on: localAutoPlay, onChange: toggleAutoPlay, label: t('history.autoPlay', '自动播放新配音'), desc: '训练台/抖音产生新音频时自动播放' }),
-          h(
-            Field,
-            { label: t('history.maxChars', '自动朗读最大字数') },
-            h(TextInput, {
-              type: 'number',
-              min: 20,
-              max: 2000,
-              defaultValue: data.settings?.maxSpeakChars ?? 160,
-              onBlur: (e) => saveSetting({ maxSpeakChars: Number(e.target.value) }, t('toast.saved', '已保存')),
-            }),
-          ),
-          data.douyin?.pending ? h('div', { className: 'vl-help' }, t('history.pending', '正在合成 {n} 条…', { n: data.douyin.pending })) : null,
-          data.douyin?.lastError ? h('div', { className: 'vl-error-inline' }, t('history.error', '最近一次自动配音失败：{msg}', { msg: data.douyin.lastError })) : null,
-        ),
         h(
           'section',
           { className: 'vl-card' },
@@ -3838,6 +4492,10 @@ window.__ModuleLoader__.load({
       .vl-audio-strip{display:flex;align-items:center;gap:10px;margin-top:12px;padding-top:11px;border-top:1px solid var(--dsw-alias-border-l1)}
       .vl-audio-label{font-size:11px;color:var(--dsw-alias-label-secondary);flex:none}
       .vl-audio-strip audio{flex:1;min-width:0;height:32px}
+      .vl-train-audio-block{margin-top:12px;padding-top:11px;border-top:1px solid var(--dsw-alias-border-l1)}
+      .vl-train-audio-list{display:flex;flex-direction:column;gap:6px;margin-top:8px}
+      .vl-train-audio-row{display:flex;align-items:center;gap:8px;font-size:11px}
+      .vl-train-audio-row audio{flex:1;min-width:0;height:30px}
       .vl-help{margin:2px 0 10px;font-size:11.5px;line-height:1.6;color:var(--dsw-alias-label-secondary)}
       .vl-check{display:flex;align-items:flex-start;gap:8px;margin:8px 0 0;cursor:pointer}
       .vl-check input{accent-color:var(--dsw-alias-brand-primary);margin:2px 0 0;flex:none}
@@ -3845,9 +4503,15 @@ window.__ModuleLoader__.load({
       .vl-reader-model{display:flex;align-items:center;gap:8px;flex-wrap:wrap;margin:8px 0 2px}
       .vl-reader-model .vl-label{white-space:nowrap}
       .vl-input-sm{width:auto;min-width:170px;max-width:100%;padding:5px 8px;font-size:12px}
+      .vl-emotion-custom{flex:1;min-width:220px}
       .vl-reader-hint{font-size:11px;line-height:1.5;flex:1;min-width:180px}
       .vl-train-page{display:flex;flex-direction:column;gap:14px;padding:16px 20px 48px}
       .vl-train-target{display:flex;align-items:flex-start;gap:10px;border-color:color-mix(in srgb,var(--dsw-alias-brand-primary) 30%,var(--dsw-alias-border-l1));background:color-mix(in srgb,var(--dsw-alias-brand-primary) 5%,var(--dsw-alias-bg-layer-1))}
+      .vl-empty-create{padding:18px 12px;text-align:center;border:1px dashed var(--dsw-alias-border-l1);border-radius:12px;margin-top:10px}
+      .vl-empty-create .vl-toolbar{justify-content:center;margin-top:10px}
+      .vl-empty-create input{max-width:240px}
+      .vl-train-preset{display:flex;align-items:center;gap:10px;border-color:color-mix(in srgb,var(--dsw-alias-brand-primary) 30%,var(--dsw-alias-border-l1));background:color-mix(in srgb,var(--dsw-alias-brand-primary) 5%,var(--dsw-alias-bg-layer-1))}
+      .vl-train-preset select{margin-left:auto;max-width:220px}
       .vl-train-target-body{flex:1;min-width:0;display:flex;flex-direction:column;gap:2px}
       .vl-train-warn{color:var(--dsw-alias-state-error-primary)}
       .vl-train-rate-chip{display:flex;align-items:center;gap:8px;flex-wrap:wrap;min-height:32px}
@@ -3869,6 +4533,10 @@ window.__ModuleLoader__.load({
       .vl-write-rate{flex:none;font-size:10.5px;color:var(--dsw-alias-label-secondary);white-space:nowrap}
       .vl-write-right textarea{min-height:40px;resize:vertical}
       .vl-write-empty{padding:18px 12px;text-align:center;font-size:12px;color:var(--dsw-alias-label-secondary)}
+      .vl-weight-panel{display:flex;flex-direction:column;gap:10px;padding:12px;border:1px solid var(--dsw-alias-border-l1);border-radius:10px;background:var(--dsw-alias-bg-layer-2)}
+      .vl-weight-item{display:flex;flex-direction:column;gap:8px;padding:10px;border:1px solid var(--dsw-alias-border-l1);border-radius:8px}
+      .vl-weight-item audio{width:100%;height:34px}
+      .vl-weight-item textarea{min-height:56px;resize:vertical}
       .vl-train-hint{margin:10px 0 0;font-size:11.5px;line-height:1.6;color:var(--dsw-alias-label-secondary)}
       .vl-train-actions{margin-top:10px}
       .vl-train-select-actions{margin-top:10px}

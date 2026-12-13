@@ -7,8 +7,8 @@ VoxCPM2 + LoRA 常驻语音 worker（DSH 声线工坊）
 后续每条文本复用同一个进程，省掉每次 35 秒左右的模型加载。
 
 用法：
-  python voxcpm_worker.py --base-model /path/to/VoxCPM2 \
-      --weights-dir /path/to/weights \
+  python voxcpm_worker.py --base-model C:\moss\models\VoxCPM2 \
+      --weights-dir C:\\voices\\my-voice \
       --cfg-value 2.0 --steps 20 --seed 1234
 
 请求：
@@ -25,6 +25,7 @@ import logging
 import os
 import random
 import sys
+import threading
 import time
 import traceback
 from pathlib import Path
@@ -109,7 +110,7 @@ def _seed(value: int) -> None:
         torch.cuda.manual_seed_all(value)
 
 
-def _synthesize(args, text: str, out: str) -> dict:
+def _synthesize(args, text: str, out: str, emotion: str = "") -> dict:
     model = _load(args)
     import numpy as np
     import soundfile as sf
@@ -117,19 +118,39 @@ def _synthesize(args, text: str, out: str) -> dict:
     weights = Path(args.weights_dir).expanduser().resolve()
     ref_wav = str(weights / "ref.wav")
     ref_text = STATE["ref_text"] or _read_text(weights / "ref.txt", "")
+    # VoxCPM2 的可控克隆只支持 reference-only 模式：在正文前放 (情绪/风格描述)。
+    # 有情绪时不走 prompt_text 续写，否则括号描述会被当成普通台词。
+    control = str(emotion or "").strip().strip("()").strip()
+    use_control = bool(control)
+    if use_control:
+        text = f"({control}){text}"
     _seed(int(args.seed))
     started = time.time()
-    wav = np.asarray(
-        model.generate(
-            text=text,
-            prompt_wav_path=ref_wav,
-            prompt_text=ref_text,
-            cfg_value=float(args.cfg_value),
-            inference_timesteps=int(args.steps),
-            denoise=False,
-        ),
-        dtype=np.float32,
-    ).reshape(-1)
+    if use_control:
+        wav = np.asarray(
+            model.generate(
+                text=text,
+                reference_wav_path=ref_wav,
+                cfg_value=float(args.cfg_value),
+                inference_timesteps=int(args.steps),
+                normalize=bool(args.normalize),
+                denoise=False,
+            ),
+            dtype=np.float32,
+        ).reshape(-1)
+    else:
+        wav = np.asarray(
+            model.generate(
+                text=text,
+                prompt_wav_path=ref_wav,
+                prompt_text=ref_text,
+                cfg_value=float(args.cfg_value),
+                inference_timesteps=int(args.steps),
+                normalize=bool(args.normalize),
+                denoise=False,
+            ),
+            dtype=np.float32,
+        ).reshape(-1)
     peak = float(np.abs(wav).max()) if wav.size else 0.0
     fallback = False
     if peak < 0.02:
@@ -141,6 +162,7 @@ def _synthesize(args, text: str, out: str) -> dict:
                 reference_wav_path=ref_wav,
                 cfg_value=float(args.cfg_value),
                 inference_timesteps=int(args.steps),
+                normalize=bool(args.normalize),
                 denoise=False,
             ),
             dtype=np.float32,
@@ -179,14 +201,76 @@ def handle(req: dict, args) -> dict:
             "weightsDir": str(Path(args.weights_dir).expanduser().resolve()),
             "baseModel": str(Path(args.base_model).expanduser().resolve()),
             "python": sys.version.split()[0],
+            "normalize": bool(args.normalize),
         }
     if cmd == "synthesize":
         text = str(req.get("text") or "").strip()
         out = str(req.get("out") or "").strip()
         if not text or not out:
             raise ValueError("synthesize 需要 text 与 out")
-        return _synthesize(args, text, out)
+        return _synthesize(args, text, out, str(req.get("emotion") or ""))
     raise ValueError(f"未知命令：{cmd}")
+
+
+
+def _watch_owner() -> None:
+    r"""DSH 主进程退出后立即结束本进程，避免常驻模型残留在系统里。
+
+    stdin 的 EOF 只在主循环读输入时才可见：如果那时正卡在推理里，
+    进程会带着几 GB 模型继续活着。这里用 Win32 句柄直接等待父进程结束，
+    与父进程是否经 shell 拉起无关，也不受 PID 复用影响。
+    """
+    if os.name != "nt":
+        return
+    try:
+        import ctypes
+        import threading
+        from ctypes import wintypes
+    except Exception:
+        return
+    SYNCHRONIZE = 0x00100000
+    QUERY_LIMITED = 0x1000
+    k32 = ctypes.WinDLL("kernel32", use_last_error=True)
+    k32.OpenProcess.restype = wintypes.HANDLE
+    k32.OpenProcess.argtypes = (wintypes.DWORD, wintypes.BOOL, wintypes.DWORD)
+    k32.WaitForSingleObject.restype = wintypes.DWORD
+    k32.WaitForSingleObject.argtypes = (wintypes.HANDLE, wintypes.DWORD)
+    k32.QueryFullProcessImageNameW.restype = wintypes.BOOL
+    k32.QueryFullProcessImageNameW.argtypes = (
+        wintypes.HANDLE,
+        wintypes.DWORD,
+        wintypes.LPWSTR,
+        ctypes.POINTER(wintypes.DWORD),
+    )
+    k32.CloseHandle.argtypes = (wintypes.HANDLE,)
+    parent = os.getppid()
+    handle = k32.OpenProcess(SYNCHRONIZE | QUERY_LIMITED, False, parent)
+    if not handle:
+        log.info("owner watchdog: 打不开父进程 pid %s，跳过", parent)
+        return
+    buf = ctypes.create_unicode_buffer(512)
+    size = wintypes.DWORD(len(buf))
+    if not k32.QueryFullProcessImageNameW(handle, 0, buf, ctypes.byref(size)):
+        k32.CloseHandle(handle)
+        log.info("owner watchdog: 读不到父进程映像名，跳过")
+        return
+    owner = os.path.basename(buf.value)
+    if "deepseek" not in owner.lower():
+        k32.CloseHandle(handle)
+        log.info("owner watchdog: 父进程 %s 不是 DSH，跳过", owner)
+        return
+    log.info("owner watchdog: 已挂到 %s (pid %s)", owner, parent)
+
+    def _wait() -> None:
+        k32.WaitForSingleObject(handle, 0xFFFFFFFF)
+        try:
+            sys.stderr.write("DSH 已退出，worker 随之结束\n")
+            sys.stderr.flush()
+        except Exception:
+            pass
+        os._exit(0)
+
+    threading.Thread(target=_wait, daemon=True, name="owner-watchdog").start()
 
 
 def main(argv=None) -> int:
@@ -196,7 +280,9 @@ def main(argv=None) -> int:
     parser.add_argument("--cfg-value", type=float, default=2.0)
     parser.add_argument("--steps", type=int, default=20)
     parser.add_argument("--seed", type=int, default=1234)
+    parser.add_argument("--normalize", action="store_true", help="run VoxCPM text normalization before generation")
     args = parser.parse_args(argv)
+    _watch_owner()
     emit({"id": None, "event": "hello", "pid": os.getpid(), "python": sys.version.split()[0]})
     for raw in sys.stdin:
         line = raw.strip()

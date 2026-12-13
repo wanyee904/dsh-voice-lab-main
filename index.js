@@ -32,6 +32,7 @@ import { createHash, randomUUID } from 'node:crypto'
 import { fileURLToPath } from 'node:url'
 import { createTraining } from './train.js'
 import { createProtection } from './protection.js'
+import { createSaves } from './saves.js'
 
 export const name = 'voice-lab-main'
 export const inject = ['tools', 'webServer']
@@ -113,6 +114,7 @@ const DEFAULT_SETTINGS = {
     cfgValue: 2.0,
     steps: 20,
     seed: 1234,
+    normalize: false,
   },
   residentModel: 'moss',
   train: {
@@ -137,9 +139,11 @@ const DEFAULT_SETTINGS = {
   ui: {
     tab: 'studio',
     selectedPresetId: '',
+    trainPresetId: '',
     line: '',
     readEngine: 'auto',
     readEngineByPreset: {},
+    emotionByPreset: {},
     preferNew: true,
     autoRead: null,
     autoPlay: null,
@@ -165,7 +169,7 @@ const MIME = {
 }
 
 const AUDIO_EXT = new Set(['.wav', '.mp3', '.m4a', '.aac', '.ogg', '.opus', '.flac', '.webm'])
-const UI_TABS = ['studio', 'train', 'engine', 'history']
+const UI_TABS = ['studio', 'train', 'engine', 'history', 'setting']
 const UI_ENGINES = ['auto', 'voxcpm', 'moss', 'openai', 'httpjson', 'command']
 
 function buildSpeakScript(baseModel) {
@@ -262,12 +266,23 @@ function sanitizeUi(ui) {
       if (Object.keys(map).length >= 200) break
     }
   }
+  const feelings = {}
+  if (raw.emotionByPreset && typeof raw.emotionByPreset === 'object') {
+    for (const [id, feeling] of Object.entries(raw.emotionByPreset)) {
+      if (!/^[a-z0-9:_-]{3,80}$/i.test(String(id))) continue
+      const value = String(feeling || '').trim().slice(0, 80)
+      if (value) feelings[id] = value
+      if (Object.keys(feelings).length >= 200) break
+    }
+  }
   return {
     tab: UI_TABS.includes(raw.tab) ? raw.tab : 'studio',
     selectedPresetId: String(raw.selectedPresetId || '').slice(0, 80),
+    trainPresetId: String(raw.trainPresetId || '').slice(0, 80),
     line: String(raw.line || '').slice(0, 2000),
     readEngine: UI_ENGINES.includes(raw.readEngine) ? raw.readEngine : 'auto',
     readEngineByPreset: map,
+    emotionByPreset: feelings,
     preferNew: raw.preferNew !== false,
     autoRead: typeof raw.autoRead === 'boolean' ? raw.autoRead : null,
     autoPlay: typeof raw.autoPlay === 'boolean' ? raw.autoPlay : null,
@@ -540,14 +555,22 @@ class MossRunner {
     this.active = 0
     this.syntheses = 0
     this.generation = 0
+    this.profileKey = ''
+    this.activeCfg = null
   }
 
-  config() {
-    return this.getConfig().moss || {}
+  config(profile) {
+    const base = { ...((this.getConfig().moss && typeof this.getConfig().moss === 'object') ? this.getConfig().moss : {}) }
+    if (!profile || typeof profile !== 'object') return base
+    for (const [key, value] of Object.entries(profile)) {
+      if (value === undefined || value === null || value === '') continue
+      base[key] = value
+    }
+    return base
   }
 
   snapshot() {
-    const cfg = this.config()
+    const cfg = this.activeCfg || this.config()
     return {
       mode: 'moss',
       state: this.active > 0 ? 'busy' : this.state,
@@ -599,8 +622,7 @@ class MossRunner {
     this.starting = null
   }
 
-  _spawn() {
-    const cfg = this.config()
+  _spawn(cfg = this.config()) {
     const python = String(cfg.pythonPath || 'python').trim() || 'python'
     const repo = String(cfg.repoDir || '').trim()
     const model = String(cfg.modelDir || '').trim()
@@ -725,16 +747,23 @@ class MossRunner {
     })
   }
 
-  async ensure(timeoutMs = 180_000) {
-    if (this.state === 'ready' || this.state === 'busy') return this.snapshot()
+  async ensure(timeoutMs = 180_000, profile = null) {
+    const cfg = this.config(profile)
+    if (!cfg.pythonPath) cfg.pythonPath = detectPython(cfg) || ''
+    const profileKey = [cfg.pythonPath, cfg.repoDir, cfg.modelDir, cfg.cpuThreads, cfg.sampleMode].join('|')
+    if (this.state === 'ready' || this.state === 'busy') {
+      if (this.profileKey === profileKey) return this.snapshot()
+      await this.stop().catch(() => {})
+    }
     if (this.starting) return this.starting
     this.starting = (async () => {
-      const cfg = this.config()
       if (!cfg.pythonPath) {
         const found = detectPython(cfg)
         if (found) cfg.pythonPath = found
       }
-      this._spawn()
+      this.profileKey = [cfg.pythonPath, cfg.repoDir, cfg.modelDir, cfg.cpuThreads, cfg.sampleMode].join('|')
+      this.activeCfg = { ...cfg }
+      this._spawn(cfg)
       this.state = 'loading'
       this.detail = '正在加载 MOSS-TTS-Nano 模型（首次约 6–12 秒）…'
       const res = await this._send('load', {}, timeoutMs)
@@ -757,9 +786,9 @@ class MossRunner {
     }
   }
 
-  async request(cmd, payload = {}, timeoutMs = 120_000) {
+  async request(cmd, payload = {}, timeoutMs = 120_000, profile = null) {
     const run = async () => {
-      await this.ensure()
+      await this.ensure(180_000, profile)
       this.active += 1
       try {
         return await this._send(cmd, payload, timeoutMs)
@@ -775,18 +804,19 @@ class MossRunner {
     return p
   }
 
-  async synthesize({ text, ref, voice, out, maxFrames, normalizeText }) {
+  async synthesize({ text, ref, voice, out, maxFrames, normalizeText, profile }) {
     const res = await this.request(
       'synthesize',
       {
         text,
         ref: ref || null,
-        voice: voice || this.config().builtinVoice || 'Junhao',
+        voice: voice || this.config(profile).builtinVoice || 'Junhao',
         out,
         maxFrames: maxFrames || undefined,
         normalizeText: normalizeText !== false,
       },
       600_000,
+      profile,
     )
     this.syntheses += 1
     return res
@@ -873,10 +903,18 @@ class VoxCPMRunner {
     this.active = 0
     this.syntheses = 0
     this.generation = 0
+    this.profile = null
+    this.profileKey = ''
   }
 
   config() {
-    return this.getConfig().voxcpm || {}
+    const base = this.getConfig().voxcpm || {}
+    if (!this.profile) return base
+    return {
+      ...base,
+      ...this.profile,
+      command: base.command,
+    }
   }
 
   snapshot() {
@@ -900,6 +938,7 @@ class VoxCPMRunner {
       cfgValue: cfg.cfgValue,
       steps: cfg.steps,
       seed: cfg.seed,
+      normalize: cfg.normalize === true,
       stderrTail: this.stderrTail.slice(-12),
     }
   }
@@ -937,7 +976,7 @@ class VoxCPMRunner {
   }
 
   _spawn() {
-    const cfg = this.config()
+    const cfg = { ...this.config(), ...(this.profile || {}) }
     const python = String(cfg.pythonPath || 'python').trim() || 'python'
     const base = String(cfg.baseModel || '').trim()
     const weights = String(cfg.weightsDir || '').trim()
@@ -958,6 +997,7 @@ class VoxCPMRunner {
       '--seed',
       String(Number.isFinite(Number(cfg.seed)) ? Number(cfg.seed) : 1234),
     ]
+    if (cfg.normalize === true) args.push('--normalize')
     this.detail = '正在启动 VoxCPM 常驻进程…'
     const child = spawn(python, args, {
       cwd: weights,
@@ -1113,8 +1153,31 @@ class VoxCPMRunner {
     return p
   }
 
-  async synthesize({ text, out }) {
-    const res = await this.request('synthesize', { text, out }, 900_000)
+  async synthesize({ text, out, emotion, profile }) {
+    if (profile && typeof profile === 'object' && String(profile.weightsDir || '').trim()) {
+      const cleanProfile = {
+        pythonPath: String(profile.pythonPath || this.getConfig().voxcpm?.pythonPath || ''),
+        baseModel: String(profile.baseModel || this.getConfig().voxcpm?.baseModel || ''),
+        weightsDir: String(profile.weightsDir || ''),
+        cfgValue: Number.isFinite(Number(profile.cfgValue)) ? Number(profile.cfgValue) : 2,
+        steps: Number.isFinite(Number(profile.steps)) ? Number(profile.steps) : 20,
+        seed: Number.isFinite(Number(profile.seed)) ? Number(profile.seed) : 1234,
+        normalize: profile.normalize === true,
+      }
+      const key = [cleanProfile.pythonPath, cleanProfile.baseModel, cleanProfile.weightsDir, cleanProfile.cfgValue, cleanProfile.steps, cleanProfile.seed, cleanProfile.normalize].join('|')
+      if (key !== this.profileKey) {
+        if (this.child) await this.stop()
+        this.profile = cleanProfile
+        this.profileKey = key
+        this.detail = `已切换到声线引擎：${cleanProfile.weightsDir}`
+      }
+    } else if (this.profileKey) {
+      if (this.child) await this.stop()
+      this.profile = null
+      this.profileKey = ''
+      this.detail = '已切回全局 VoxCPM 权重'
+    }
+    const res = await this.request('synthesize', { text, out, emotion: cleanText(emotion, 80) }, 900_000)
     this.syntheses += 1
     return res
   }
@@ -1168,6 +1231,8 @@ class VoxCPMRunner {
     this.lastError = ''
     this.child = null
     this.starting = null
+    this.profile = null
+    this.profileKey = ''
   }
 }
 
@@ -1178,6 +1243,7 @@ function detectPython(cfg) {
     join(home, 'miniconda3', 'envs', 'moss-tts-nano', 'python.exe'),
     join(home, 'anaconda3', 'envs', 'moss-tts-nano', 'python.exe'),
     repo ? join(repo, '.venv', 'Scripts', 'python.exe') : '',
+    'C:\\moss\\.venv\\Scripts\\python.exe',
   ].filter(Boolean)
   for (const p of candidates) {
     if (isFile(p)) return p
@@ -1189,12 +1255,14 @@ function detectMoss(config) {
   const home = process.env.USERPROFILE || homedir()
   const repoCandidates = [
     config?.moss?.repoDir,
-    process.env.VOICE_LAB_MAIN_MOSS_REPO,
+    process.env.VOICE_LAB_MOSS_REPO,
+    'C:\\moss\\MOSS-TTS-Nano',
     join(home, 'moss', 'MOSS-TTS-Nano'),
   ].filter(Boolean)
   const modelCandidates = [
     config?.moss?.modelDir,
-    process.env.VOICE_LAB_MAIN_MOSS_MODEL,
+    process.env.VOICE_LAB_MOSS_MODEL,
+    'C:\\moss\\models\\MOSS-TTS-Nano-100M-ONNX',
     join(home, 'moss', 'models', 'MOSS-TTS-Nano-100M-ONNX'),
   ].filter(Boolean)
   const repoDir = repoCandidates.find((p) => isDir(p)) || repoCandidates[0] || ''
@@ -1206,19 +1274,19 @@ function detectVoxCPM(config) {
   const home = process.env.USERPROFILE || homedir()
   const pythonCandidates = [
     config?.voxcpm?.pythonPath,
-    process.env.VOICE_LAB_MAIN_VOXCPM_PYTHON,
+    process.env.VOICE_LAB_VOXCPM_PYTHON,
     join(home, 'miniconda3', 'envs', 'voxcpm', 'python.exe'),
     join(home, 'anaconda3', 'envs', 'voxcpm', 'python.exe'),
   ].filter(Boolean)
   const baseCandidates = [
     config?.voxcpm?.baseModel,
-    process.env.VOICE_LAB_MAIN_VOXCPM_BASE,
+    process.env.VOICE_LAB_VOXCPM_BASE,
+    'C:\\moss\\models\\VoxCPM2',
     join(home, 'moss', 'models', 'VoxCPM2'),
-    join(home, 'models', 'VoxCPM2'),
   ].filter(Boolean)
   const weightsCandidates = [
     config?.voxcpm?.weightsDir,
-    process.env.VOICE_LAB_MAIN_VOXCPM_WEIGHTS,
+    process.env.VOICE_LAB_VOXCPM_WEIGHTS,
   ].filter(Boolean)
   return {
     pythonPath: pythonCandidates.find((p) => isFile(p)) || pythonCandidates[0] || '',
@@ -1235,18 +1303,19 @@ export function apply(ctx, config = {}) {
     startedAt: Date.now(),
   }
   const dataDir = resolve(
-    String(runtime.config.dataDir || process.env.VOICE_LAB_MAIN_HOME || '') ||
+    String(runtime.config.dataDir || process.env.VOICE_LAB_HOME || '') ||
       join(process.env.DSH_HOME || join(homedir(), '.dsh'), 'voice-lab-main'),
   )
   const paths = {
     root: dataDir,
     presets: join(dataDir, 'presets'),
-    out: join(dataDir, 'out'),
+    out: join(dataDir, 'history', 'audio'),
     logs: join(dataDir, 'logs'),
     settings: join(dataDir, 'settings.json'),
-    outbox: join(dataDir, 'outbox.json'),
+    outbox: join(dataDir, 'history', 'history.json'),
     logfile: join(dataDir, 'logs', 'voice-lab-main.log'),
   }
+  const legacyPaths = { out: join(dataDir, 'out'), outbox: join(dataDir, 'outbox.json') }
   for (const dir of [paths.root, paths.presets, paths.out, paths.logs]) ensureDir(dir)
 
   const logRing = []
@@ -1313,7 +1382,59 @@ export function apply(ctx, config = {}) {
   settings.voxcpm.seed = Number.isFinite(Number(settings.voxcpm.seed)) ? Number(settings.voxcpm.seed) : 1234
   settings.residentModel = ['moss', 'voxcpm', 'none'].includes(settings.residentModel) ? settings.residentModel : 'moss'
   settings.maxSpeakChars = clamp(settings.maxSpeakChars, 20, 2000, 160)
-  settings.outboxLimit = clamp(settings.outboxLimit, 20, 1000, 200)
+  {
+    const n = Number(settings.outboxLimit)
+    settings.outboxLimit = Number.isFinite(n) && n > 0 ? Math.max(20, Math.min(1000000, n)) : 0
+  }
+
+  function migrateHistory() {
+    const marker = join(dataDir, 'history', '.migrated-from-root')
+    if (isFile(marker)) return
+    if (!isFile(legacyPaths.outbox)) return
+    const oldItems = readJson(legacyPaths.outbox, [])
+    if (!Array.isArray(oldItems)) return
+    ensureDir(paths.out)
+    const byId = new Map()
+    const rawExisting = readJson(paths.outbox, [])
+    const existing = Array.isArray(rawExisting) ? rawExisting : Array.isArray(rawExisting?.items) ? rawExisting.items : []
+    for (const it of existing) {
+      if (it && it.id) byId.set(String(it.id), it)
+    }
+    let copied = 0
+    for (const raw of oldItems) {
+      if (!raw || !raw.id) continue
+      const item = { ...raw }
+      let src = ''
+      if (item.file && isFile(item.file)) src = item.file
+      else if (item.rel) {
+        const cand = resolve(dataDir, item.rel)
+        if (isFile(cand)) src = cand
+      }
+      if (src) {
+        const dest = join(paths.out, basename(src))
+        if (!isFile(dest)) {
+          try {
+            copyFileSync(src, dest)
+            copied += 1
+          } catch (e) {
+            log(`迁移历史音频失败 ${basename(src)}：${String(e?.message || e)}`)
+          }
+        }
+        item.file = dest
+        item.rel = relFromRoot(dest)
+      }
+      if (!byId.has(String(item.id))) byId.set(String(item.id), item)
+    }
+    const limit = Number(settings.outboxLimit) || 0
+    const merged = [...byId.values()].sort((a, b) => {
+      const ta = Date.parse(a.at) || 0
+      const tb = Date.parse(b.at) || 0
+      return tb - ta
+    })
+    writeJson(paths.outbox, { schema: 1, items: limit > 0 ? merged.slice(0, limit) : [], keep: limit })
+    writeFileSync(marker, JSON.stringify({ at: nowIso(), copied, items: oldItems.length }), 'utf8')
+    log(`历史记录已迁移到 ${paths.outbox}（音频 ${copied} 个）`)
+  }
 
   const saveSettings = () => {
     writeJson(paths.settings, settings)
@@ -1453,12 +1574,7 @@ export function apply(ctx, config = {}) {
     }
   }
 
-  const assertNotTrainTarget = (p, what) => {
-    const targetId = String(settings.train?.targetPresetId || '')
-    if (p && targetId && p.id === targetId) {
-      throw new Error(`「${p.name}」已锁定为多音频训练目标，不能${what}；请先在多音频训练页解除锁定。`)
-    }
-  }
+  const assertNotTrainTarget = () => {}
 
   const relFromRoot = (abs) => relative(paths.root, abs).split(sep).join('/')
   const audioUrl = (abs) => {
@@ -1466,6 +1582,7 @@ export function apply(ctx, config = {}) {
     if (!rel || rel.startsWith('..') || isAbsolute(rel)) return ''
     return `/voice-lab-main/audio/${rel.split('/').map(encodeURIComponent).join('/')}`
   }
+  migrateHistory()
 
   const training = createTraining({
     root: paths.root,
@@ -1474,8 +1591,20 @@ export function apply(ctx, config = {}) {
     runProcess,
     audioUrl,
     defaultScript: TRAIN_SCRIPT_PATH,
-    onCheckpoint: ({ meta, checkpoint }) => scheduleTargetCheckpoint(meta, checkpoint),
+    onCheckpoint: ({ meta, checkpoint }) => {
+      scheduleTargetCheckpoint(meta, checkpoint)
+      scheduleSavesSync()
+    },
+    onExit: () => scheduleSavesSync(500),
     protection,
+    resolveSaveRoot: (presetId) => {
+      try {
+        const save = saveStore.list().find((item) => item.presetId === String(presetId || ''))
+        return save ? saveStore.pathsFor(save.id).dir : ''
+      } catch {
+        return ''
+      }
+    },
     previewVoxCPM: async ({ weightsDir, text, out }) => {
       const previewRunner = new VoxCPMRunner(() => ({
         voxcpm: { ...settings.voxcpm, weightsDir, cfgValue: 2, steps: 20, seed: 1234 },
@@ -1488,6 +1617,50 @@ export function apply(ctx, config = {}) {
       }
     },
   })
+
+  const saveStore = createSaves({
+    root: paths.root,
+    presetsDir: paths.presets,
+    settingsRef: () => settings,
+    log,
+  })
+  let savesReady = false
+  const ensureSaves = () => {
+    if (savesReady) return
+    saveStore.ensure()
+    saveStore.migrate()
+    savesReady = true
+    try {
+      const migrated = training.migrateSessionsToSaves()
+      if (migrated.length) log(`训练会话已迁入声线存档：${migrated.map((item) => item.id).join(', ')}`)
+    } catch (e) {
+      log(`训练会话迁入声线存档失败：${String(e?.message || e)}`)
+    }
+  }
+  let savesSyncTimer = null
+  const scheduleSavesSync = (delay = 2000) => {
+    if (savesSyncTimer) clearTimeout(savesSyncTimer)
+    savesSyncTimer = setTimeout(() => {
+      savesSyncTimer = null
+      try {
+        ensureSaves()
+        saveStore.syncTraining(join(paths.root, 'train', 'sessions'))
+      } catch (e) {
+        log(`同步 saves 训练记录失败：${String(e?.message || e)}`)
+      }
+    }, Math.max(200, Number(delay) || 2000))
+    savesSyncTimer.unref?.()
+  }
+  const openFolder = (dir) => {
+    const target = resolve(String(dir || paths.root))
+    try {
+      const child = spawn('explorer.exe', [target], { detached: true, stdio: 'ignore' })
+      child.unref()
+      return true
+    } catch (e) {
+      throw new Error(`打开文件夹失败：${String(e?.message || e)}`)
+    }
+  }
 
   const builtinVoicesView = () => {
     const fromWorker = new Map((moss.voices || []).map((v) => [v.voice, v]))
@@ -1688,15 +1861,16 @@ export function apply(ctx, config = {}) {
 
   const loadOutbox = () => {
     if (outboxCache.loaded) return outboxCache.items
-    const items = readJson(paths.outbox, [])
-    outboxCache.items = Array.isArray(items) ? items : []
+    const raw = readJson(paths.outbox, [])
+    const items = Array.isArray(raw) ? raw : Array.isArray(raw?.items) ? raw.items : []
+    outboxCache.items = items
     outboxCache.loaded = true
     return outboxCache.items
   }
   const saveOutbox = () => {
-    const limit = settings.outboxLimit || 200
-    outboxCache.items = outboxCache.items.slice(0, limit)
-    writeJson(paths.outbox, outboxCache.items)
+    const limit = Number(settings.outboxLimit)
+    outboxCache.items = limit > 0 ? outboxCache.items.slice(0, limit) : []
+    writeJson(paths.outbox, { schema: 1, items: outboxCache.items, keep: limit })
   }
   const outboxView = (item) => ({
     id: item.id,
@@ -1738,26 +1912,42 @@ export function apply(ctx, config = {}) {
     }
   }
 
+  const mergeVoiceConfig = (base, extra) => {
+    const out = { ...(base && typeof base === 'object' ? base : {}) }
+    if (!extra || typeof extra !== 'object') return out
+    for (const [key, value] of Object.entries(extra)) {
+      if (value === undefined || value === null || value === '') continue
+      if (value && typeof value === 'object' && !Array.isArray(value)) out[key] = mergeVoiceConfig(out[key], value)
+      else out[key] = value
+    }
+    return out
+  }
+
   const pickEngine = (preset) => {
-    const engine = String(preset?.engine || settings.engine || 'moss')
+    const savedEngine = String(saveForPreset(preset?.id)?.engineConfig?.engine || '')
+    const engine = String(savedEngine || preset?.engine || settings.engine || 'moss')
     if (engine === 'voxcpm' || engine === 'openai' || engine === 'httpjson' || engine === 'command') return engine
     return 'moss'
   }
 
-  const runHttpOpenAI = async (text, preset, outFile) => {
-    const cfg = settings.openai || {}
+  const runHttpOpenAI = async (text, preset, outFile, emotion = '') => {
+    const cfg = mergeVoiceConfig(settings.openai, saveForPreset(preset?.id)?.engineConfig?.openai)
     let url = String(cfg.baseUrl || '').trim()
     if (!url) throw new Error('OpenAI 兼容接口地址未配置（引擎设置 → baseUrl）')
     if (!/\/audio\/speech\/?$/.test(url)) url = `${url.replace(/\/+$/, '')}/audio/speech`
     const headers = { 'content-type': 'application/json' }
     if (cfg.apiKey) headers.authorization = `Bearer ${cfg.apiKey}`
+    const model = String(cfg.model || 'tts-1')
+    const supportsInstructions = /gpt-4o|gpt-4\.1|gpt-5/i.test(model)
     const body = {
-      model: String(cfg.model || 'tts-1'),
+      model,
       input: text,
       voice: String(preset?.remoteVoice || cfg.voice || 'alloy'),
       response_format: String(cfg.responseFormat || 'wav'),
       speed: Number(cfg.speed) || 1,
     }
+    if (emotion && supportsInstructions) body.instructions = `请用${emotion}的语气朗读。`
+    const warning = emotion && !supportsInstructions ? '当前 OpenAI 模型不支持情绪指令，已忽略情绪。' : ''
     const controller = new AbortController()
     const timer = setTimeout(() => controller.abort(), 180_000)
     let res
@@ -1777,18 +1967,18 @@ export function apply(ctx, config = {}) {
       if (typeof b64 === 'string' && b64.length > 64) {
         const buf = Buffer.from(b64.replace(/^data:[^,]+,/, ''), 'base64')
         writeFileSync(outFile, buf)
-        return { seconds: wavDuration(buf) }
+        return { seconds: wavDuration(buf), warning }
       }
       throw new Error('语音接口返回了 JSON，但没有可用的 base64 音频字段')
     }
     const buf = Buffer.from(await res.arrayBuffer())
     if (buf.length < 128) throw new Error('语音接口返回的音频为空')
     writeFileSync(outFile, buf)
-    return { seconds: wavDuration(buf) }
+    return { seconds: wavDuration(buf), warning }
   }
 
-  const runHttpJson = async (text, preset, outFile) => {
-    const cfg = settings.httpjson || {}
+  const runHttpJson = async (text, preset, outFile, emotion = '') => {
+    const cfg = mergeVoiceConfig(settings.httpjson, saveForPreset(preset?.id)?.engineConfig?.httpjson)
     const endpoint = String(cfg.endpoint || '').trim()
     if (!endpoint) throw new Error('自定义 HTTP JSON 接口未配置（引擎设置 → endpoint）')
     let headers = safeJsonParse(String(cfg.headers || '{}'), {})
@@ -1802,6 +1992,8 @@ export function apply(ctx, config = {}) {
       ref: refPath,
       refJson: JSON.stringify(refPath).slice(1, -1),
       presetId: preset?.id || '',
+      emotion: emotion || '',
+      emotionJson: JSON.stringify(emotion || '').slice(1, -1),
     }
     const template = String(cfg.bodyTemplate || '{"text":"{text}"}')
     const body = template.replace(/\{(\w+)\}/g, (m, key) => (key in vars ? String(vars[key]) : m))
@@ -1864,9 +2056,10 @@ export function apply(ctx, config = {}) {
     throw new Error(`HTTP JSON 返回的音频引用无法解析：${found.slice(0, 120)}`)
   }
 
-  const runCommandEngine = async (text, preset, outFile) => {
-    const baseCfg = settings.command || {}
-    const cfg = preset?.command?.template ? { ...baseCfg, ...preset.command } : baseCfg
+  const runCommandEngine = async (text, preset, outFile, emotion = '') => {
+    const baseCfg = mergeVoiceConfig(settings.command, preset?.command)
+    const savedCommand = saveForPreset(preset?.id)?.engineConfig?.command || null
+    const cfg = mergeVoiceConfig(baseCfg, savedCommand && String(savedCommand.template || '').trim() ? savedCommand : null)
     const template = String(cfg.template || '').trim()
     if (!template) throw new Error('自定义命令未配置（引擎设置 → 命令模板）')
     const refPath = preset?.reference ? join(userPresetDir(preset.id), preset.reference.file || 'ref.wav') : ''
@@ -1883,6 +2076,8 @@ export function apply(ctx, config = {}) {
       voice: String(preset?.remoteVoice || settings.openai?.voice || ''),
       preset: preset?.id || '',
       presetDir: preset && String(preset.id).startsWith('p-') ? userPresetDir(preset.id) : '',
+      emotion: emotion || '',
+      emotionJson: JSON.stringify(emotion || '').slice(1, -1),
     }
     const command = template.replace(/\{(\w+)\}/g, (m, key) => (key in vars ? String(vars[key]) : m))
     log(`执行自定义语音命令：${command.slice(0, 240)}`)
@@ -1912,7 +2107,9 @@ export function apply(ctx, config = {}) {
         )
       }
     }
-    const res = await runCommand(command, cfg.cwd || '', clamp(cfg.timeoutSec, 10, 1800, 180) * 1000)
+    const res = await runCommand(command, cfg.cwd || '', clamp(cfg.timeoutSec, 10, 1800, 180) * 1000, {
+      VOICE_LAB_EMOTION: emotion || '',
+    })
     if (!res.ok) {
       if (res.code === 3221225477 || res.code === -1073741819) {
         throw new Error(
@@ -1925,12 +2122,22 @@ export function apply(ctx, config = {}) {
     return { seconds: wavDuration(readFileSync(outFile)), commandLog: (res.out || '').slice(-400) }
   }
 
-  const synthesize = async ({ text, presetId, source = 'manual', meta = {}, savePreview = false, engineOverride = '' }) => {
+  const saveForPreset = (presetId) => {
+    if (!presetId) return null
+    try {
+      return saveStore.listView().find((s) => s.presetId === presetId) || null
+    } catch {
+      return null
+    }
+  }
+
+  const synthesize = async ({ text, presetId, source = 'manual', meta = {}, savePreview = false, engineOverride = '', emotion = '' }) => {
     if (settings.voiceEnabled === false) throw new Error('当前声线已停止使用：请在 Studio 点「恢复使用」或选择一条声线')
     const preset = resolvePreset(presetId)
     if (!preset) throw new Error('找不到声线预设')
     const sentence = cleanText(text, 4000)
     if (!sentence) throw new Error('要朗读的文本是空的')
+    const emotionPrompt = cleanText(emotion, 80)
     const requestedEngine = String(engineOverride || '').trim()
     const engine = ['moss', 'voxcpm', 'openai', 'httpjson', 'command'].includes(requestedEngine) ? requestedEngine : pickEngine(preset)
     const id = `o-${Date.now()}-${randomUUID().slice(0, 8)}`
@@ -1942,15 +2149,17 @@ export function apply(ctx, config = {}) {
     if (engine === 'moss') {
       const ref = preset.reference && String(preset.id).startsWith('p-') ? join(userPresetDir(preset.id), preset.reference.file || 'ref.wav') : null
       const refValid = Boolean(ref && isFile(ref) && isWavFile(ref))
-      const voice = preset.builtinVoice || settings.moss.builtinVoice || 'Junhao'
+      const mossCfg = mergeVoiceConfig(settings.moss, saveForPreset(preset.id)?.engineConfig?.moss)
+      const voice = preset.builtinVoice || mossCfg.builtinVoice || 'Junhao'
       const synth = (useRef) =>
         moss.synthesize({
           text: sentence,
           ref: useRef ? ref : null,
           voice,
           out: outFile,
-          maxFrames: settings.moss.maxNewFrames,
-          normalizeText: settings.moss.normalizeText !== false,
+          maxFrames: mossCfg.maxNewFrames,
+          normalizeText: mossCfg.normalizeText !== false,
+          profile: mossCfg,
         })
       let warning = ''
       if (preset.reference && !refValid) {
@@ -1958,6 +2167,7 @@ export function apply(ctx, config = {}) {
       } else if (preset.kind === 'clone' && !preset.reference) {
         warning = '这条声线还没有参考音，已用内置音色合成；请先提交训练素材并点「修复素材」。'
       }
+      if (emotionPrompt) warning = [warning, 'MOSS 引擎不支持情绪控制，已按原声合成。'].filter(Boolean).join(' ')
       let res
       try {
         res = await synth(refValid)
@@ -1970,10 +2180,21 @@ export function apply(ctx, config = {}) {
       seconds = res.seconds ?? null
       extra = { elapsedMs: res.elapsedMs, usedRef: res.usedRef, warning }
     } else if (engine === 'voxcpm') {
-      if (!settings.voxcpm?.pythonPath || !settings.voxcpm?.weightsDir) {
-        throw new Error('VoxCPM 未配置：请在「引擎设置 → VoxCPM」填写 Python 和权重目录')
+      const savedEngine = saveForPreset(preset.id)?.engineConfig || null
+      const voxCfg = mergeVoiceConfig(settings.voxcpm, savedEngine)
+      if (!voxCfg.pythonPath || !voxCfg.weightsDir) {
+        throw new Error('VoxCPM 未配置：请在「引擎 → 当前声线引擎」填写 Python 和权重目录')
       }
-      const res = await voxcpm.synthesize({ text: sentence, out: outFile })
+      const profile = {
+        pythonPath: voxCfg.pythonPath,
+        baseModel: voxCfg.baseModel,
+        weightsDir: voxCfg.weightsDir,
+        cfgValue: voxCfg.cfgValue,
+        steps: voxCfg.steps,
+        seed: voxCfg.seed,
+        normalize: voxCfg.normalize,
+      }
+      const res = await voxcpm.synthesize({ text: sentence, out: outFile, emotion: emotionPrompt, profile })
       seconds = res.seconds ?? null
       extra = {
         elapsedMs: res.elapsedMs,
@@ -1983,18 +2204,20 @@ export function apply(ctx, config = {}) {
         fallback: res.fallback,
       }
     } else if (engine === 'openai') {
-      const res = await runHttpOpenAI(sentence, preset, outFile)
+      const res = await runHttpOpenAI(sentence, preset, outFile, emotionPrompt)
       seconds = res.seconds
+      extra = { warning: res.warning || '' }
     } else if (engine === 'httpjson') {
-      const res = await runHttpJson(sentence, preset, outFile)
+      const res = await runHttpJson(sentence, preset, outFile, emotionPrompt)
       seconds = res.seconds
     } else if (engine === 'command') {
-      const res = await runCommandEngine(sentence, preset, outFile)
+      const res = await runCommandEngine(sentence, preset, outFile, emotionPrompt)
       seconds = res.seconds
       extra = { commandLog: res.commandLog }
     } else {
       throw new Error(`未知语音引擎：${engine}`)
     }
+    if (emotionPrompt) extra = { ...(extra || {}), emotion: emotionPrompt }
     const elapsedMs = Date.now() - started
     const item = {
       id,
@@ -2111,7 +2334,7 @@ export function apply(ctx, config = {}) {
   const toolDisposer = ctx.tools.register({
     name: 'voice_speak_main',
     description:
-      '声线工坊：用本机语音模型（MOSS-TTS-Nano 等）把一段文字实时合成为语音。action=speak 时返回可播放的音频 URL 与本地文件路径；action=presets 列出声线预设；action=status 查看引擎状态。适合在回复用户、发抖音评论/私信之后补一条“声音”。',
+      '声线工坊：用本机语音模型（MOSS-TTS-Nano 等）把一段文字实时合成为语音。action=speak 时返回可播放的音频 URL 与本地文件路径；action=presets 列出声线预设；action=status 查看引擎状态。可选 emotion 传入情绪/风格描述。适合在回复用户、发抖音评论/私信之后补一条“声音”。',
     parameters: {
       type: 'object',
       properties: {
@@ -2126,6 +2349,10 @@ export function apply(ctx, config = {}) {
           type: 'string',
           enum: ['moss', 'voxcpm', 'openai', 'httpjson', 'command'],
           description: '可选：本次临时换用某个语音引擎（不修改预设）；voxcpm=本地 VoxCPM 常驻 worker',
+        },
+        emotion: {
+          type: 'string',
+          description: '可选：情绪/风格，如「开心，语气明亮，带笑意」；VoxCPM 用括号控制，其余引擎按支持情况处理',
         },
       },
       required: ['action'],
@@ -2180,6 +2407,7 @@ export function apply(ctx, config = {}) {
           presetId,
           source: 'agent',
           engineOverride: ['moss', 'voxcpm', 'openai', 'httpjson', 'command'].includes(args?.engine) ? args.engine : '',
+          emotion: args?.emotion,
         })
         return {
           ok: true,
@@ -2311,18 +2539,55 @@ export function apply(ctx, config = {}) {
   }
 
   const state = () => {
-    const userPresets = listUserPresets().map((p) => presetView(p))
+    let saveList = []
+    try {
+      ensureSaves()
+      saveList = saveStore.listView()
+    } catch (e) {
+      log(`saves 初始化失败：${String(e?.message || e)}`)
+    }
+    const saveByPreset = new Map(saveList.filter((s) => s.presetId).map((s) => [s.presetId, s]))
+    const anyTraining = training.state('').active
+    const userPresets = listUserPresets().map((p) => {
+      const status = p.status === 'training' && !anyTraining ? (p.reference ? 'ready' : 'draft') : p.status
+      const view = presetView(status === p.status ? p : { ...p, status })
+      const save = saveByPreset.get(p.id)
+      if (save) {
+        view.saveId = save.id
+        view.savePath = save.path
+        view.saveName = save.name
+        view.emotion = save.emotion
+        view.engineConfig = save.engineConfig
+        view.trainConfig = save.trainConfig
+        view.engine = save.engineConfig?.engine || save.engine || view.engine
+      }
+      return view
+    })
     const hidden = new Set(settings.hiddenBuiltinVoices || [])
     const builtins = BUILTIN_VOICES.filter((v) => !hidden.has(v.voice)).map((v) => presetView(builtinPreset(v.voice), false))
     const outbox = loadOutbox().slice(0, 30).map(outboxView)
-    const trainState = training.state()
-    const targetId = String(settings.train?.targetPresetId || '')
-    const targetPreset = targetId ? loadPreset(targetId) : null
+    const trainPresetId = String(settings.ui?.trainPresetId || '')
+    const trainPreset = trainPresetId ? loadPreset(trainPresetId) : null
+    const trainState = training.state(trainPreset && trainPreset.kind !== 'builtin' ? trainPreset.id : '')
+    const byPresetInfo = {}
+    for (const p of userPresets) {
+      const info = training.presetInfo(p.id)
+      byPresetInfo[p.id] = {
+        mode: info.mode,
+        draft: info.draft,
+        sessionCount: info.sessionCount,
+        lastSession: info.lastSession,
+      }
+    }
     return {
       ok: true,
       version: PLUGIN_VERSION,
       at: nowIso(),
       dataDir: paths.root,
+      savesRoot: saveStore.root,
+      historyRoot: saveStore.historyDir,
+      settingRoot: saveStore.settingDir,
+      saves: saveList,
       origin: safeOrigin(),
       apiBase: `${safeOrigin()}/voice-lab-main/api`,
       engine: moss.snapshot(),
@@ -2331,9 +2596,11 @@ export function apply(ctx, config = {}) {
         ...trainState,
         perPreset: settings.train?.byPreset || {},
         protection: protectionView(),
-        targetPreset: targetPreset
-          ? { id: targetPreset.id, name: targetPreset.name, locked: targetPreset.locked === true, engine: targetPreset.engine }
-          : null,
+        presetId: trainPreset && trainPreset.kind !== 'builtin' ? trainPreset.id : '',
+        presetName: trainPreset && trainPreset.kind !== 'builtin' ? trainPreset.name : '',
+        preset: trainPreset ? presetView(trainPreset) : null,
+        byPresetInfo,
+        targetPreset: null,
       },
       residentModel: settings.residentModel,
       settings: toPublicSettings(),
@@ -2462,9 +2729,8 @@ export function apply(ctx, config = {}) {
   let pendingTargetApply = null
 
   const applyCheckpointToPreset = async (meta, checkpoint) => {
-    const targetId = String(meta?.targetPresetId || '')
+    const targetId = String(meta?.presetId || meta?.targetPresetId || '')
     if (!targetId) return
-    if (String(settings.train?.targetPresetId || '') !== targetId) return
     const preset = loadPreset(targetId)
     if (!preset || preset.kind === 'builtin' || preset.locked === true) return
     if (!checkpoint?.weights || !isFile(checkpoint.weights)) return
@@ -2552,6 +2818,106 @@ export function apply(ctx, config = {}) {
     return { ok: true, presetId, settings: settings.train.byPreset[presetId] }
   }
 
+  const openTrainingPreset = async (payload = {}) => {
+    const preset = loadPreset(String(payload.presetId || ''))
+    if (!preset) throw new Error('预设不存在')
+    if (preset.kind === 'builtin') throw new Error('内置音色不能训练；请选择一个自建声线或先创建新声线')
+    if (preset.locked === true) throw new Error('只读声线不能训练')
+    const all = training.state('')
+    if (all.active && all.activePresetId && all.activePresetId !== preset.id) {
+      throw new Error('另一个声线正在训练；请先停止后再切换训练声线')
+    }
+    if (!all.active && preset.status === 'training') {
+      preset.status = preset.reference ? 'ready' : 'draft'
+      preset.updatedAt = nowIso()
+      savePreset(preset)
+    }
+    settings.ui = settings.ui || {}
+    settings.ui.trainPresetId = preset.id
+    settings.train = settings.train || {}
+    settings.train.targetPresetId = ''
+    saveSettings()
+    training.ensurePreset(preset.id)
+    return { ok: true, preset: presetView(preset), train: training.state(preset.id) }
+  }
+  const bindTrainingPreset = async (payload = {}) => {    const preset = loadPreset(String(payload.presetId || ''))
+    if (!preset) throw new Error('预设不存在')
+    if (preset.kind === 'builtin') throw new Error('内置音色不能作为训练目标')
+    if (preset.locked === true) throw new Error('只读声线不能作为训练目标')
+    if (training.state().active) throw new Error('当前有训练在运行；请先暂停或停止再切换目标')
+    const sources = (preset.clips || [])
+      .filter((clip) => !clip.removed)
+      .map((clip) => clip.normalizedFile || clip.file)
+      .filter((file) => file && isFile(file))
+    if (!sources.length && preset.reference) {
+      const ref = join(userPresetDir(preset.id), preset.reference.file || 'ref.wav')
+      if (isFile(ref)) sources.push(ref)
+    }
+    let draft
+    if (sources.length) {
+      draft = await training.importPreset({
+        name: `${preset.name} · 多音频训练`,
+        sampleRate: 16000,
+        items: sources.map((source) => ({ name: basename(source), source })),
+      })
+    } else {
+      draft = training.createDraft({ name: `${preset.name} · 多音频训练` })
+    }
+    settings.train = settings.train || {}
+    settings.train.targetPresetId = preset.id
+    saveSettings()
+    log(`训练目标已锁定：${preset.name}（${preset.id}）`)
+    return {
+      ok: true,
+      targetPreset: { id: preset.id, name: preset.name, locked: preset.locked === true, engine: preset.engine },
+      draft,
+    }
+  }
+
+  const unbindTrainingPreset = async () => {
+    if (training.state().active) throw new Error('当前有训练在运行；请先暂停或停止再解除目标')
+    settings.train = settings.train || {}
+    settings.train.targetPresetId = ''
+    saveSettings()
+    log('训练目标已解除')
+    return { ok: true, targetPreset: null }
+  }
+
+  const setPresetReference = async (payload = {}) => {
+    const preset = loadPreset(String(payload.presetId || settings.ui?.selectedPresetId || ''))
+    if (!preset) throw new Error('找不到当前预设声线')
+    if (preset.kind === 'builtin') throw new Error('内置音色不能设置参考音')
+    if (preset.locked === true) throw new Error('只读声线不能设置参考音')
+    const source = String(payload.path || '')
+    if (!source || !isFile(source)) throw new Error('参考音文件不存在')
+    const dir = ensureDir(userPresetDir(preset.id))
+    copyFileSync(source, join(dir, 'ref.wav'))
+    writeFileSync(join(dir, 'ref.txt'), String(payload.text || '').trim(), 'utf8')
+    preset.reference = {
+      file: 'ref.wav',
+      seconds: Number(payload.durationSec) || preset.reference?.seconds || null,
+      durationSec: Number(payload.durationSec) || preset.reference?.durationSec || null,
+      builtAt: nowIso(),
+    }
+    const python = String(settings.voxcpm?.pythonPath || '').trim()
+    const base = String(settings.voxcpm?.baseModel || preset.baseModel || '').trim()
+    const weightFile = ['lora_weights.safetensors', 'lora_weights.ckpt'].find((name) => isFile(join(dir, name)))
+    if (weightFile && python && base) {
+      writeFileSync(join(dir, 'speak.py'), buildSpeakScript(base), 'utf8')
+      preset.kind = 'remote'
+      preset.engine = 'command'
+      preset.status = 'ready'
+      preset.command = {
+        template: `"${python}" "${join(dir, 'speak.py')}" --text-file {textFile} --out {out}`,
+        cwd: dir,
+        timeoutSec: 600,
+      }
+    }
+    preset.updatedAt = nowIso()
+    savePreset(preset)
+    return { ok: true, preset: presetView(preset) }
+  }
+
   const loadWeightsToPreset = async (payload = {}) => {
     const preset = loadPreset(String(payload.presetId || settings.ui?.selectedPresetId || settings.activePresetId || ''))
     if (!preset) throw new Error('找不到当前预设声线')
@@ -2608,50 +2974,6 @@ export function apply(ctx, config = {}) {
     savePreset(preset)
     log(`权重已载入当前声线：${preset.name} ← ${resolved.name}`)
     return { ok: true, preset: presetView(preset), loaded: preset.loadedWeights }
-  }
-
-  const bindTrainingPreset = async (payload = {}) => {
-    const preset = loadPreset(String(payload.presetId || ''))
-    if (!preset) throw new Error('预设不存在')
-    if (preset.kind === 'builtin') throw new Error('内置音色不能作为训练目标')
-    if (preset.locked === true) throw new Error('只读声线不能作为训练目标')
-    if (training.state().active) throw new Error('当前有训练在运行；请先暂停或停止再切换目标')
-    const sources = (preset.clips || [])
-      .filter((clip) => !clip.removed)
-      .map((clip) => clip.normalizedFile || clip.file)
-      .filter((file) => file && isFile(file))
-    if (!sources.length && preset.reference) {
-      const ref = join(userPresetDir(preset.id), preset.reference.file || 'ref.wav')
-      if (isFile(ref)) sources.push(ref)
-    }
-    let draft
-    if (sources.length) {
-      draft = await training.importPreset({
-        name: `${preset.name} · 多音频训练`,
-        sampleRate: 16000,
-        items: sources.map((source) => ({ name: basename(source), source })),
-      })
-    } else {
-      draft = training.createDraft({ name: `${preset.name} · 多音频训练` })
-    }
-    settings.train = settings.train || {}
-    settings.train.targetPresetId = preset.id
-    saveSettings()
-    log(`训练目标已锁定：${preset.name}（${preset.id}）`)
-    return {
-      ok: true,
-      targetPreset: { id: preset.id, name: preset.name, locked: preset.locked === true, engine: preset.engine },
-      draft,
-    }
-  }
-
-  const unbindTrainingPreset = async () => {
-    if (training.state().active) throw new Error('当前有训练在运行；请先暂停或停止再解除目标')
-    settings.train = settings.train || {}
-    settings.train.targetPresetId = ''
-    saveSettings()
-    log('训练目标已解除')
-    return { ok: true, targetPreset: null }
   }
 
   const createPresetFromCheckpoint = async (payload = {}) => {
@@ -2744,6 +3066,68 @@ export function apply(ctx, config = {}) {
 
   const handleAction = async (payload) => {
     const action = String(payload?.action || '')
+    if (action.startsWith('saves.')) {
+      ensureSaves()
+      if (action === 'saves.list') return { ok: true, saves: saveStore.listView(), root: saveStore.root }
+      if (action === 'saves.migrate') return { ok: true, saves: saveStore.migrate().map(saveStore.view), root: saveStore.root }
+      if (action === 'saves.syncTraining') {
+        const copied = saveStore.syncTraining(join(paths.root, 'train', 'sessions'))
+        return { ok: true, copied, saves: saveStore.listView() }
+      }
+      if (action === 'saves.create') {
+        const voice = saveStore.create({
+          name: payload.name,
+          presetId: payload.presetId,
+          engine: payload.engine,
+          emotion: payload.emotion,
+        })
+        return { ok: true, save: saveStore.view(voice), saves: saveStore.listView() }
+      }
+      if (action === 'saves.open') {
+        const id = String(payload.id || '')
+        const baseDir = id ? saveStore.pathsFor(id)?.dir : saveStore.root
+        if (!baseDir) throw new Error('声线不存在')
+        const sub = String(payload.sub || '').replace(/[\\/]+/g, sep).replace(/^[\\/]+/, '')
+        const dir = sub ? join(baseDir, sub) : baseDir
+        if (relative(baseDir, dir).startsWith('..')) throw new Error('不允许打开声线目录以外的路径')
+        mkdirSync(dir, { recursive: true })
+        openFolder(dir)
+        return { ok: true, path: dir }
+      }
+      if (action === 'saves.openRoot') {
+        openFolder(saveStore.root)
+        return { ok: true, path: saveStore.root }
+      }
+      if (action === 'saves.openHistory') {
+        openFolder(saveStore.historyDir)
+        return { ok: true, path: saveStore.historyDir }
+      }
+      if (action === 'saves.openSetting') {
+        openFolder(saveStore.settingDir)
+        return { ok: true, path: saveStore.settingDir }
+      }
+      if (action === 'saves.emotion.update') {
+        const text = saveStore.updateEmotion(String(payload.id || ''), payload.text)
+        if (payload.presetId) {
+          settings.ui = settings.ui || {}
+          settings.ui.emotionByPreset = settings.ui.emotionByPreset || {}
+          if (text) settings.ui.emotionByPreset[String(payload.presetId)] = text
+          else delete settings.ui.emotionByPreset[String(payload.presetId)]
+          saveSettings()
+        }
+        return { ok: true, emotion: text, save: saveStore.view(saveStore.get(String(payload.id || ''))) }
+      }
+      if (action === 'saves.engine.update') {
+        const result = saveStore.updateEngine(String(payload.id || ''), payload.engine || {})
+        return { ok: true, ...result, save: saveStore.view(result.voice) }
+      }
+      if (action === 'saves.train.update') {
+        const result = saveStore.updateTrain(String(payload.id || ''), payload.train || {})
+        return { ok: true, ...result, save: saveStore.view(result.voice) }
+      }
+      throw new Error(`未知声线档案操作：${action}`)
+    }
+    if (action === 'train.openPreset') return openTrainingPreset(payload)
     if (action === 'train.bindPreset') return bindTrainingPreset(payload)
     if (action === 'train.unbindPreset') return unbindTrainingPreset()
     if (action === 'train.presetSettings') return savePresetTrainSettings(payload)
@@ -2756,9 +3140,46 @@ export function apply(ctx, config = {}) {
       return { ok: true, protection: protectionView() }
     }
     if (action === 'preset.loadWeights') return loadWeightsToPreset(payload)
+    if (action === 'preset.setReference') return setPresetReference(payload)
     if (action === 'train.createPreset') return createPresetFromCheckpoint(payload)
     if (action === 'train.importPreset') return importPresetToDraft(payload)
     if (action.startsWith('train.')) return training.handleAction(action, payload)
+    if (action === 'update.check') {
+      const repo = String(payload.repo || 'wanyee904/dsh-voice-lab-main')
+      let response
+      try {
+        response = await fetch(`https://api.github.com/repos/${repo}/releases/latest`, {
+          headers: { Accept: 'application/vnd.github+json', 'User-Agent': 'dsh-voice-lab-main' },
+          signal: AbortSignal.timeout(10_000),
+        })
+      } catch (e) {
+        throw new Error(`无法连接 GitHub：${String(e?.message || e)}（本机网络可能无法直连 api.github.com）`)
+      }
+      if (response.status === 404) {
+        return { ok: true, current: PLUGIN_VERSION, latest: '', updateAvailable: false, url: `https://github.com/${repo}`, message: '仓库还没有 Release' }
+      }
+      if (!response.ok) throw new Error(`GitHub 返回 HTTP ${response.status}`)
+      const release = await response.json()
+      const latest = String(release.tag_name || release.name || '').replace(/^v/i, '')
+      const current = String(PLUGIN_VERSION).replace(/^v/i, '')
+      const cmp = (a, b) => {
+        const pa = a.split('.').map((n) => Number(n) || 0)
+        const pb = b.split('.').map((n) => Number(n) || 0)
+        for (let i = 0; i < Math.max(pa.length, pb.length); i += 1) {
+          if ((pa[i] || 0) !== (pb[i] || 0)) return (pa[i] || 0) > (pb[i] || 0) ? 1 : -1
+        }
+        return 0
+      }
+      return {
+        ok: true,
+        current,
+        latest,
+        updateAvailable: !!latest && cmp(latest, current) > 0,
+        url: release.html_url || `https://github.com/${repo}/releases`,
+        publishedAt: release.published_at || null,
+        notes: String(release.body || '').slice(0, 4000),
+      }
+    }
     switch (action) {
       case 'preset.create': {
         const rawName = String(payload.name || '').trim().slice(0, 40) || '新声线'
@@ -2786,6 +3207,12 @@ export function apply(ctx, config = {}) {
           trained: null,
         })
         savePreset(preset)
+        try {
+          ensureSaves()
+          saveStore.create({ name: preset.name, presetId: preset.id, engine: preset.engine })
+        } catch (e) {
+          log(`新增声线时创建存档失败：${String(e?.message || e)}`)
+        }
         log(`新增声线：${preset.name}（${preset.id}）`)
         return { ok: true, preset: presetView(preset) }
       }
@@ -3061,6 +3488,7 @@ export function apply(ctx, config = {}) {
           source: 'studio',
           savePreview: payload.savePreview !== false,
           engineOverride,
+          emotion: payload.emotion,
         })
         return res
       }
@@ -3069,6 +3497,7 @@ export function apply(ctx, config = {}) {
         const next = { ...(settings.ui || {}) }
         if ('tab' in patch && UI_TABS.includes(patch.tab)) next.tab = patch.tab
         if ('selectedPresetId' in patch) next.selectedPresetId = String(patch.selectedPresetId || '').slice(0, 80)
+        if ('trainPresetId' in patch) next.trainPresetId = String(patch.trainPresetId || '').slice(0, 80)
         if ('line' in patch) next.line = String(patch.line || '').slice(0, 2000)
         if ('readEngine' in patch && UI_ENGINES.includes(patch.readEngine)) next.readEngine = patch.readEngine
         if ('preferNew' in patch) next.preferNew = patch.preferNew !== false
@@ -3080,6 +3509,15 @@ export function apply(ctx, config = {}) {
             if (!/^[a-z0-9:_-]{3,80}$/i.test(String(id))) continue
             if (!UI_ENGINES.includes(engine)) continue
             next.readEngineByPreset[id] = engine
+          }
+        }
+        if (patch.emotionByPreset && typeof patch.emotionByPreset === 'object') {
+          next.emotionByPreset = { ...(next.emotionByPreset || {}) }
+          for (const [id, feeling] of Object.entries(patch.emotionByPreset)) {
+            if (!/^[a-z0-9:_-]{3,80}$/i.test(String(id))) continue
+            const value = String(feeling || '').trim().slice(0, 80)
+            if (value) next.emotionByPreset[id] = value
+            else delete next.emotionByPreset[id]
           }
         }
         settings.ui = sanitizeUi(next)
@@ -3108,17 +3546,33 @@ export function apply(ctx, config = {}) {
         next.voxcpm.seed = Number.isFinite(Number(next.voxcpm.seed)) ? Number(next.voxcpm.seed) : 1234
         next.residentModel = ['moss', 'voxcpm', 'none'].includes(next.residentModel) ? next.residentModel : 'moss'
         next.maxSpeakChars = clamp(next.maxSpeakChars, 20, 2000, 160)
-        next.outboxLimit = clamp(next.outboxLimit, 20, 1000, 200)
+        {
+          const n = Number(next.outboxLimit)
+          next.outboxLimit = Number.isFinite(n) && n > 0 ? Math.max(20, Math.min(1000000, n)) : 0
+        }
         if (!['moss', 'voxcpm', 'openai', 'httpjson', 'command'].includes(next.engine)) next.engine = 'moss'
         next.ui = sanitizeUi(next.ui)
         settings = next
         saveSettings()
+        try {
+          saveStore.setSetting({ historyKeep: Number(settings.outboxLimit) || 0 })
+        } catch (e) {
+          log(`同步 setting.json 失败：${String(e?.message || e)}`)
+        }
+        if (Number(JSON.parse(before).outboxLimit) !== Number(settings.outboxLimit)) {
+          try {
+            loadOutbox()
+            saveOutbox()
+          } catch (e) {
+            log(`应用历史保留数量失败：${String(e?.message || e)}`)
+          }
+        }
         if (before !== JSON.stringify(settings)) {
           const prev = JSON.parse(before)
           const prevMoss = prev.moss || {}
           const prevVox = prev.voxcpm || {}
           const mossKeys = ['pythonPath', 'repoDir', 'modelDir', 'cpuThreads', 'maxNewFrames', 'sampleMode', 'normalizeText', 'prewarm']
-          const voxKeys = ['pythonPath', 'baseModel', 'weightsDir', 'cfgValue', 'steps', 'seed']
+          const voxKeys = ['pythonPath', 'baseModel', 'weightsDir', 'cfgValue', 'steps', 'seed', 'normalize']
           const mossChanged = mossKeys.some((key) => prevMoss[key] !== settings.moss[key])
           const voxChanged = voxKeys.some((key) => prevVox[key] !== settings.voxcpm[key])
           const residentChanged = prev.residentModel !== settings.residentModel
@@ -3296,7 +3750,28 @@ export function apply(ctx, config = {}) {
           }
           try {
             if (pathname === '/voice-lab-main/api/train/audio' && req.method === 'POST') {
-              await training.handleUpload(req, res, url)
+              ensureSaves()
+              const presetId = String(url.searchParams.get('presetId') || '')
+              const save = saveForPreset(presetId)
+              await training.handleUpload(req, res, url, {
+                audioDir: save ? join(save.path, 'train', 'audio') : '',
+              })
+              return
+            }
+            if (pathname === '/voice-lab-main/api/train/weights' && req.method === 'POST') {
+              ensureSaves()
+              const presetId = String(url.searchParams.get('presetId') || '')
+              const save = saveForPreset(presetId)
+              if (!save) throw new Error('当前声线还没有 saves 存档')
+              const fileName = basename(String(req.headers['x-file-name'] || 'weights.safetensors'))
+              if (!/\.(safetensors|json|pt|pth|bin|zip)$/i.test(fileName)) throw new Error('只支持 safetensors / json / pt / pth / bin / zip 权重文件')
+              const buf = await readBody(req, 512 * 1024 * 1024)
+              const dir = join(saveStore.pathsFor(save.id).dir, 'train', 'weights')
+              mkdirSync(dir, { recursive: true })
+              const target = join(dir, `${Date.now()}-${fileName}`)
+              writeFileSync(target, buf)
+              log(`上传权重文件：${save.name} ← ${fileName}（${fmtBytes(buf.length)}）`)
+              sendJson(res, 200, { ok: true, path: target, name: fileName, save: saveStore.view(saveStore.get(save.id)) }, req)
               return
             }
             if (pathname === '/voice-lab-main/api/train/log' && req.method === 'GET') {
@@ -3329,6 +3804,7 @@ export function apply(ctx, config = {}) {
                 source: 'api',
                 savePreview: false,
                 engineOverride: ['moss', 'voxcpm', 'openai', 'httpjson', 'command'].includes(payload.engine) ? payload.engine : '',
+                emotion: payload.emotion,
               })
               sendJson(res, 200, result, req)
               return
